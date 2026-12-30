@@ -1,0 +1,94 @@
+import 'package:flutter/material.dart';
+import '../theme/cartoon_theme.dart';
+
+class CartoonCard extends StatelessWidget {
+  const CartoonCard({
+    super.key,
+    required this.child,
+    this.color = CartoonTheme.surface,
+    this.padding = const EdgeInsets.all(18),
+    this.borderRadius = 22,
+    this.shadowOffset = 4,
+  });
+
+  final Widget child;
+  final Color color;
+  final EdgeInsetsGeometry padding;
+  final double borderRadius;
+  final double shadowOffset;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: Border.all(color: CartoonTheme.ink, width: 2.5),
+        boxShadow: [
+          BoxShadow(
+            color: CartoonTheme.ink,
+            offset: Offset(0, shadowOffset),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(borderRadius - 2),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: padding,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class BadgePill extends StatelessWidget {
+  const BadgePill({
+    super.key,
+    required this.label,
+    this.color = CartoonTheme.purpleSoft,
+    this.textColor = CartoonTheme.ink,
+    this.icon,
+  });
+
+  final String label;
+  final Color color;
+  final Color textColor;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: CartoonTheme.ink, width: 1.8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 14, color: textColor),
+            const SizedBox(width: 4),
+          ],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.4,
+                color: textColor,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
