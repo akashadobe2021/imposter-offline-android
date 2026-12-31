@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../services/app_settings.dart';
-import '../services/identity/device_identity_service.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -14,19 +13,16 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final AppSettings _settings = AppSettings.instance;
-  final DeviceIdentityService _identity = DeviceIdentityService.instance;
 
   @override
   void initState() {
     super.initState();
     _settings.addListener(_refresh);
-    _identity.addListener(_refresh);
   }
 
   @override
   void dispose() {
     _settings.removeListener(_refresh);
-    _identity.removeListener(_refresh);
     super.dispose();
   }
 
@@ -74,15 +70,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     title: Text('Auto-Hide Nav Bar', style: TextStyle(fontWeight: FontWeight.w900)),
                     subtitle: Text('Bottom buttons stay hidden during play. Swipe up anytime to peek.'),
                     trailing: BadgePill(label: 'ON', color: CartoonTheme.mintSoft),
-                  ),
-                  const Divider(height: 18),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.privacy_tip_rounded, color: CartoonTheme.sky),
-                    title: const Text('Anonymous Device Stats', style: TextStyle(fontWeight: FontWeight.w900)),
-                    subtitle: Text(
-                      '${_identity.privacyStatusLabel}. No account, login, IMEI, MAC, or serial used.',
-                    ),
                   ),
                 ],
               ),
@@ -228,7 +215,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 4),
                   const BadgePill(
-                    label: 'VERSION 1.1.0',
+                    label: 'VERSION 1.1.1',
                     color: CartoonTheme.surface,
                   ),
                   const SizedBox(height: 14),
