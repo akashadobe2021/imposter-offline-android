@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -23,28 +24,36 @@ import android.os.Handler
 import android.os.Looper
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Native Android Wi-Fi Direct (P2P) + direct WifiNetworkSpecifier transport manager.
+ * Native Android instant-join Wi-Fi transport manager.
  *
- * Host mode:
- *   - Opens a multi-client TCP ServerSocket immediately.
- *   - Advertises a DNS-SD service (_imposter._tcp) containing room/host/port.
- *   - Creates a Wi-Fi Direct group and emits `host_info` (SSID, passphrase, IP, port)
- *     so the Lobby QR code lets guests join directly without P2P discovery delays.
+ * Host mode (automatic priority order for zero-hassle QR joining):
+ *   1. Local-Only Hotspot (`WifiManager.startLocalOnlyHotspot`, Android 8+)
+ *      Creates a real portable Wi-Fi AP (supports 6-15+ phones, works with
+ *      zero router and zero Wi-Fi Direct quirks) and emits SSID, passphrase,
+ *      and detected AP IP into the live Lobby QR code.
+ *   2. Wi-Fi Direct Group Owner (`WifiP2pManager.createGroup`) fallback
+ *      if LocalOnlyHotspot is unavailable or busy (e.g. personal hotspot on).
+ *   In both cases, a single TCP ServerSocket listens on 0.0.0.0:<port>.
  *
  * Client mode:
- *   - Supports direct QR credential join via Android 10+ WifiNetworkSpecifier
- *     with sockets explicitly bound to that Network (prevents 5G/cellular from
- *     hijacking 192.168.49.1).
- *   - Also supports DNS-SD peer discovery + classic WifiP2pManager.connect().
+ *   - Scans QR → Android 10+ `WifiNetworkSpecifier` joins host's Wi-Fi AP with
+ *     a single native "Connect" popup.
+ *   - Reads `LinkProperties.dhcpServerAddress` / default gateway directly from
+ *     the joined `Network` so Samsung/Pixel dynamic subnets always resolve.
+ *   - Binds TCP socket strictly to that `Network` (`network.socketFactory`) so
+ *     5G mobile data never intercepts local game traffic.
  */
 class WifiDirectTransportManager(
     private val context: Context,
@@ -54,6 +63,7 @@ class WifiDirectTransportManager(
         private const val SERVICE_INSTANCE = "ImposterParty"
         private const val SERVICE_REG_TYPE = "_imposter._tcp"
         private const val DEFAULT_GO_IP = "192.168.49.1"
+        private const val DEFAULT_HOTSPOT_IP = "192.168.43.1"
     }
 
     private val manager: WifiP2pManager? =
@@ -73,7 +83,10 @@ class WifiDirectTransportManager(
     @Volatile
     private var port = 45678
     @Volatile
-    private var lastGroupIp: String = DEFAULT_GO_IP
+    private var lastGroupIp: String = DEFAULT_HOTSPOT_IP
+    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
+    @Volatile
+    private var hotspotActive = false
     private var serverSocket: ServerSocket? = null
     @Volatile
     private var clientSocket: Socket? = null
@@ -121,11 +134,12 @@ class WifiDirectTransportManager(
                         }
                         if (info.isGroupOwner || isHost) {
                             startHostSocketServer()
-                            emitHostGroupInfo(mgr, ch, attempt = 0)
+                            if (!hotspotActive) {
+                                emitHostGroupInfo(mgr, ch, attempt = 0)
+                            }
                         } else if (activeNetwork == null) {
-                            // Classic P2P client path (only when not already joined via WifiNetworkSpecifier).
                             val hostAddress = info.groupOwnerAddress?.hostAddress ?: DEFAULT_GO_IP
-                            connectClientSocketWithRetry(hostAddress, "host", network = null)
+                            connectClientSocketWithRetry(listOf(hostAddress, DEFAULT_GO_IP), "host", network = null)
                         }
                     }
                 }
@@ -134,7 +148,8 @@ class WifiDirectTransportManager(
     }
 
     fun isSupported(): Boolean =
-        manager != null && context.packageManager.hasSystemFeature("android.hardware.wifi.direct")
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ||
+            (manager != null && context.packageManager.hasSystemFeature("android.hardware.wifi.direct"))
 
     fun isWifiEnabled(): Boolean = wifiManager?.isWifiEnabled == true
 
@@ -169,12 +184,169 @@ class WifiDirectTransportManager(
         hostName: String,
         onResult: (Boolean, String?) -> Unit,
     ) {
+        port = targetPort
+        isHost = true
+        pendingClientBytes.clear()
+        startHostSocketServer()
+
+        val completed = AtomicBoolean(false)
+        val finish: (Boolean, String?) -> Unit = { ok, err ->
+            if (completed.compareAndSet(false, true)) {
+                onResult(ok, err)
+            }
+        }
+
+        // Preferred path on Android 8+: Local-Only Hotspot (true SoftAP for instant QR join).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && wifiManager != null) {
+            stopHotspotOnly()
+            try {
+                wifiManager.startLocalOnlyHotspot(
+                    object : WifiManager.LocalOnlyHotspotCallback() {
+                        override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                            hotspotReservation = reservation
+                            hotspotActive = true
+                            val (ssid, psk) = extractHotspotCredentials(reservation)
+                            if (ssid.isNotEmpty() && psk.isNotEmpty()) {
+                                lastGroupIp = findBestHotspotIp() ?: DEFAULT_HOTSPOT_IP
+                                emitState("hosting", "Hotspot ready — friends scan the QR to auto-join!")
+                                emitHotspotHostInfo(ssid, psk, attempt = 0)
+                                finish(true, null)
+                            } else {
+                                stopHotspotOnly()
+                                fallbackHostWifiDirect(roomCode, hostName, finish)
+                            }
+                        }
+
+                        override fun onStopped() {
+                            hotspotActive = false
+                            hotspotReservation = null
+                        }
+
+                        override fun onFailed(reason: Int) {
+                            hotspotActive = false
+                            hotspotReservation = null
+                            // Fall back cleanly to Wi-Fi Direct group (e.g. if personal hotspot is already ON).
+                            fallbackHostWifiDirect(roomCode, hostName, finish)
+                        }
+                    },
+                    mainHandler,
+                )
+                return
+            } catch (_: Exception) {
+                // Permission missing or OEM quirk -> fall back to Wi-Fi Direct below.
+            }
+        }
+
+        fallbackHostWifiDirect(roomCode, hostName, finish)
+    }
+
+    private fun extractHotspotCredentials(
+        reservation: WifiManager.LocalOnlyHotspotReservation,
+    ): Pair<String, String> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val cfg = reservation.softApConfiguration
+                val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    cfg.wifiSsid?.bytes?.toString(Charsets.UTF_8).orEmpty()
+                        .ifBlank {
+                            @Suppress("DEPRECATION")
+                            cfg.ssid.orEmpty()
+                        }
+                } else {
+                    @Suppress("DEPRECATION")
+                    cfg.ssid.orEmpty()
+                }
+                val psk = cfg.passphrase.orEmpty()
+                ssid to psk
+            } else {
+                @Suppress("DEPRECATION")
+                val wc = reservation.wifiConfiguration
+                @Suppress("DEPRECATION")
+                val ssid = wc?.SSID?.removeSurrounding("\"").orEmpty()
+                @Suppress("DEPRECATION")
+                val psk = wc?.preSharedKey?.removeSurrounding("\"").orEmpty()
+                ssid to psk
+            }
+        } catch (_: Exception) {
+            "" to ""
+        }
+    }
+
+    private fun emitHotspotHostInfo(ssid: String, psk: String, attempt: Int) {
+        val detected = findBestHotspotIp()
+        val ipToEmit = detected ?: lastGroupIp.ifBlank { DEFAULT_HOTSPOT_IP }
+        lastGroupIp = ipToEmit
+        emitEvent(
+            mapOf(
+                "type" to "host_info",
+                "transport" to "wifi_direct",
+                "ssid" to ssid,
+                "psk" to psk,
+                "ip" to ipToEmit,
+                "port" to port,
+                "hotspot" to true,
+            )
+        )
+        // SoftAP interface IP sometimes appears 300-1500ms after onStarted().
+        if (detected == null && attempt < 6 && hotspotActive && isHost) {
+            mainHandler.postDelayed({
+                emitHotspotHostInfo(ssid, psk, attempt + 1)
+            }, 400)
+        }
+    }
+
+    private fun findBestHotspotIp(): String? {
+        return try {
+            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+            var fallbackSiteLocal: String? = null
+            for (nif in interfaces) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase()
+                val isApInterface = name.startsWith("ap") ||
+                    name.startsWith("swlan") ||
+                    name.startsWith("softap") ||
+                    name.startsWith("p2p") ||
+                    name == "wlan1" ||
+                    name == "wlan2"
+                for (addr in Collections.list(nif.inetAddresses)) {
+                    if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                    val host = addr.hostAddress ?: continue
+                    if (isApInterface && addr.isSiteLocalAddress) {
+                        return host
+                    }
+                    if (host.startsWith("192.168.43.") || host.startsWith("192.168.49.")) {
+                        return host
+                    }
+                    if (fallbackSiteLocal == null && addr.isSiteLocalAddress) {
+                        fallbackSiteLocal = host
+                    }
+                }
+            }
+            fallbackSiteLocal
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun fallbackHostWifiDirect(
+        roomCode: String,
+        hostName: String,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
         if (!ensureInitialized()) {
-            onResult(false, "Wi-Fi Direct is not supported on this device.")
+            onResult(false, "Wi-Fi hotspot / Wi-Fi Direct is not supported on this device.")
             return
         }
         if (!isWifiEnabled()) {
-            onResult(false, "Wi-Fi is turned off. Turn on Wi-Fi to host nearby.")
+            // If user already has personal hotspot / shared LAN, TCP server still listens.
+            val lanIp = findBestHotspotIp()
+            if (lanIp != null) {
+                emitState("hosting", "Lobby listening on $lanIp:$port")
+                onResult(true, null)
+            } else {
+                onResult(false, "Wi-Fi is turned off. Turn on Wi-Fi to start instant QR hotspot.")
+            }
             return
         }
         val mgr = manager ?: run {
@@ -186,27 +358,14 @@ class WifiDirectTransportManager(
             return
         }
 
-        port = targetPort
-        isHost = true
         lastGroupIp = DEFAULT_GO_IP
-        pendingClientBytes.clear()
-        startHostSocketServer()
-
-        val completed = AtomicBoolean(false)
-        val finish: (Boolean, String?) -> Unit = { ok, err ->
-            if (completed.compareAndSet(false, true)) {
-                onResult(ok, err)
-            }
-        }
-
-        // Clear stale local services before registering the new room.
         mgr.clearLocalServices(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                registerHostServiceAndGroup(mgr, ch, roomCode, hostName, finish)
+                registerHostServiceAndGroup(mgr, ch, roomCode, hostName, onResult)
             }
 
             override fun onFailure(reason: Int) {
-                registerHostServiceAndGroup(mgr, ch, roomCode, hostName, finish)
+                registerHostServiceAndGroup(mgr, ch, roomCode, hostName, onResult)
             }
         })
     }
@@ -261,7 +420,7 @@ class WifiDirectTransportManager(
     ) {
         mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                emitState("hosting", "Wi-Fi Direct ready — waiting for players")
+                emitState("hosting", "Wi-Fi Direct ready — friends scan the QR to auto-join!")
                 emitHostGroupInfo(mgr, ch, attempt = 0)
                 onResult(true, null)
             }
@@ -281,7 +440,6 @@ class WifiDirectTransportManager(
                     else -> "Group error code=$reason"
                 }
                 emitState("hosting_warning", "$hint (TCP server listening)")
-                // Still try reading an existing group in case one is already formed.
                 emitHostGroupInfo(mgr, ch, attempt = 0)
                 onResult(true, null)
             }
@@ -302,9 +460,10 @@ class WifiDirectTransportManager(
                         "psk" to psk,
                         "ip" to lastGroupIp,
                         "port" to port,
+                        "hotspot" to false,
                     )
                 )
-            } else if (attempt < 5 && isHost) {
+            } else if (attempt < 5 && isHost && !hotspotActive) {
                 mainHandler.postDelayed({
                     emitHostGroupInfo(mgr, ch, attempt + 1)
                 }, 600)
@@ -396,9 +555,10 @@ class WifiDirectTransportManager(
     }
 
     /**
-     * Direct QR join for Android 10+ (API 29+): requests the host's exact
-     * Wi-Fi Direct SoftAP group by SSID & WPA2 passphrase, then connects the TCP
-     * socket bound strictly to that Network so 5G cellular never intercepts it.
+     * Direct QR join for Android 10+ (API 29+): connects straight to the host's
+     * Local-Only Hotspot or Wi-Fi Direct group using `WifiNetworkSpecifier`,
+     * discovers the exact gateway/DHCP server IP from `LinkProperties`, and
+     * binds the TCP socket to that `Network` so 5G cellular never intercepts it.
      */
     @SuppressLint("MissingPermission")
     fun connectByCredentials(
@@ -409,7 +569,7 @@ class WifiDirectTransportManager(
         onResult: (Boolean, String?) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            onResult(false, "Direct QR Wi-Fi join requires Android 10 or newer.")
+            onResult(false, "Instant QR Wi-Fi join requires Android 10 or newer.")
             return
         }
         val cm = connectivityManager
@@ -418,17 +578,15 @@ class WifiDirectTransportManager(
             return
         }
         if (!isWifiEnabled()) {
-            onResult(false, "Wi-Fi is turned off. Turn on Wi-Fi and try again.")
+            onResult(false, "Wi-Fi is turned off. Turn on Wi-Fi and tap Retry.")
             return
         }
 
         ensureInitialized()
         isHost = false
         port = targetPort
-        pendingClientBytes.clear()
         releaseNetworkCallback()
 
-        val targetIp = hostIp.ifBlank { DEFAULT_GO_IP }
         val completed = AtomicBoolean(false)
         val finish: (Boolean, String?) -> Unit = { ok, err ->
             if (completed.compareAndSet(false, true)) {
@@ -450,18 +608,19 @@ class WifiDirectTransportManager(
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 activeNetwork = network
-                emitState("connecting", "Wi-Fi linked! Opening game lobby...", "host")
-                connectClientSocketWithRetry(targetIp, "host", network = network)
+                val candidates = resolveCandidateHostIps(cm, network, hostIp)
+                emitState("connecting", "Wi-Fi connected! Entering lobby...", "host")
+                connectClientSocketWithRetry(candidates, "host", network = network)
                 finish(true, null)
             }
 
             override fun onUnavailable() {
                 emitState(
                     "direct_connect_failed",
-                    "Wi-Fi popup was cancelled or timed out. Tap Retry or try Bluetooth.",
+                    "Wi-Fi popup was cancelled or timed out. Tap Retry to connect again.",
                     "host",
                 )
-                finish(false, "Direct Wi-Fi connection declined or timed out.")
+                finish(false, "Wi-Fi connection cancelled or timed out.")
             }
 
             override fun onLost(network: Network) {
@@ -473,7 +632,7 @@ class WifiDirectTransportManager(
         }
 
         networkCallback = callback
-        emitState("connecting", "Tap 'Connect' on the Android Wi-Fi popup for $ssid...", "host")
+        emitState("connecting", "Tap 'Connect' on the Android Wi-Fi popup...", "host")
         try {
             cm.requestNetwork(request, callback, 30000)
         } catch (e: Exception) {
@@ -482,6 +641,32 @@ class WifiDirectTransportManager(
             emitState("direct_connect_failed", msg, "host")
             finish(false, msg)
         }
+    }
+
+    private fun resolveCandidateHostIps(
+        cm: ConnectivityManager,
+        network: Network,
+        qrHostIp: String,
+    ): List<String> {
+        val list = mutableListOf<String>()
+        val lp: LinkProperties? = runCatching { cm.getLinkProperties(network) }.getOrNull()
+        if (lp != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                lp.dhcpServerAddress?.hostAddress?.takeIf { it.isNotBlank() }?.let { list.add(it) }
+            }
+            for (route in lp.routes) {
+                if (route.isDefaultRoute) {
+                    val gw = route.gateway?.hostAddress
+                    if (!gw.isNullOrBlank() && gw != "0.0.0.0") {
+                        list.add(gw)
+                    }
+                }
+            }
+        }
+        if (qrHostIp.isNotBlank()) list.add(qrHostIp)
+        list.add(DEFAULT_HOTSPOT_IP)
+        list.add(DEFAULT_GO_IP)
+        return list.distinct()
     }
 
     @SuppressLint("MissingPermission")
@@ -506,14 +691,14 @@ class WifiDirectTransportManager(
             if (info != null && info.groupFormed && !info.isGroupOwner) {
                 val hostIp = info.groupOwnerAddress?.hostAddress
                 if (!hostIp.isNullOrBlank()) {
-                    connectClientSocketWithRetry(hostIp, peerId, network = activeNetwork)
+                    connectClientSocketWithRetry(listOf(hostIp, DEFAULT_GO_IP), peerId, network = activeNetwork)
                     onResult(true, null)
                     return@requestConnectionInfo
                 }
             }
             val config = WifiP2pConfig().apply {
                 deviceAddress = peerId
-                groupOwnerIntent = 0 // Prefer the host phone staying Group Owner
+                groupOwnerIntent = 0
             }
             mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
@@ -601,7 +786,7 @@ class WifiDirectTransportManager(
                     runCatching { socket.tcpNoDelay = true }
                     val peerId = socket.inetAddress.hostAddress ?: "peer-${socket.port}"
                     hostPeerSockets[peerId] = socket
-                    emitState("peer_connected", "Player joined via Wi-Fi Direct", peerId)
+                    emitState("peer_connected", "Player joined!", peerId)
                     readLoop(peerId, socket)
                 }
             } catch (e: Exception) {
@@ -613,7 +798,7 @@ class WifiDirectTransportManager(
     }
 
     private fun connectClientSocketWithRetry(
-        hostIp: String,
+        candidateIps: List<String>,
         peerId: String,
         network: Network?,
     ) {
@@ -622,22 +807,23 @@ class WifiDirectTransportManager(
                 return@execute
             }
             var lastError: Exception? = null
-            for (attempt in 1..10) {
-                try {
-                    // Bind socket to the WifiNetworkSpecifier Network so cellular 5G does not intercept it.
-                    val socket = network?.socketFactory?.createSocket() ?: Socket()
-                    socket.connect(InetSocketAddress(hostIp, port), 3000)
-                    runCatching { socket.tcpNoDelay = true }
-                    clientSocket = socket
-                    flushPendingClientBytes(socket)
-                    emitState("connected", "Connected to host!", peerId)
-                    readLoop(peerId, socket)
-                    return@execute
-                } catch (e: Exception) {
-                    lastError = e
-                    emitState("connecting", "Joining host lobby (attempt $attempt/10)...", peerId)
-                    runCatching { Thread.sleep(500) }
+            for (round in 1..6) {
+                for (hostIp in candidateIps) {
+                    try {
+                        val socket = network?.socketFactory?.createSocket() ?: Socket()
+                        socket.connect(InetSocketAddress(hostIp, port), 1800)
+                        runCatching { socket.tcpNoDelay = true }
+                        clientSocket = socket
+                        flushPendingClientBytes(socket)
+                        emitState("connected", "Connected to host!", peerId)
+                        readLoop(peerId, socket)
+                        return@execute
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
                 }
+                emitState("connecting", "Joining host lobby (attempt $round/6)...", peerId)
+                runCatching { Thread.sleep(450) }
             }
             emitState("error", lastError?.message ?: "Could not reach host lobby socket.", peerId)
         }
@@ -719,6 +905,12 @@ class WifiDirectTransportManager(
         )
     }
 
+    private fun stopHotspotOnly() {
+        hotspotActive = false
+        runCatching { hotspotReservation?.close() }
+        hotspotReservation = null
+    }
+
     private fun releaseNetworkCallback() {
         val cb = networkCallback
         if (cb != null) {
@@ -731,6 +923,7 @@ class WifiDirectTransportManager(
     @SuppressLint("MissingPermission")
     fun stop() {
         try {
+            isHost = false
             pendingClientBytes.clear()
             serverSocket?.close()
             serverSocket = null
@@ -739,6 +932,7 @@ class WifiDirectTransportManager(
             hostPeerSockets.values.forEach { runCatching { it.close() } }
             hostPeerSockets.clear()
             releaseNetworkCallback()
+            stopHotspotOnly()
             val mgr = manager
             val ch = channel
             if (mgr != null && ch != null) {
@@ -752,9 +946,7 @@ class WifiDirectTransportManager(
                     runCatching { mgr.removeServiceRequest(ch, req, null) }
                     activeServiceRequest = null
                 }
-                if (isHost) {
-                    runCatching { mgr.removeGroup(ch, null) }
-                }
+                runCatching { mgr.removeGroup(ch, null) }
             }
             if (receiverRegistered) {
                 runCatching { context.unregisterReceiver(receiver) }

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../game/game_engine.dart';
 import '../models/game_config.dart';
 import '../models/player.dart';
@@ -346,27 +345,22 @@ class _HostScreenState extends State<HostScreen> {
           ),
           const SizedBox(height: 18),
           CartoonCard(
-            color: CartoonTheme.surface,
+            color: CartoonTheme.mintSoft,
             child: Column(
               children: [
+                const Icon(Icons.wifi_tethering_rounded, size: 38, color: CartoonTheme.ink),
+                const SizedBox(height: 8),
                 const Text(
-                  'SCAN TO JOIN',
+                  'INSTANT QR HOTSPOT',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1.0),
                 ),
-                const SizedBox(height: 8),
-                QrImageView(
-                  data: invite.encode(),
-                  size: 196,
-                  eyeStyle: const QrEyeStyle(
-                    eyeShape: QrEyeShape.square,
-                    color: CartoonTheme.ink,
-                  ),
-                  dataModuleStyle: const QrDataModuleStyle(
-                    dataModuleShape: QrDataModuleShape.square,
-                    color: CartoonTheme.ink,
-                  ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Tap Open Lobby & Host below. Your phone automatically creates a live Wi-Fi QR code so friends just scan once and join straight into your lobby!',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Text(
                   'ROOM  $_room',
                   style: const TextStyle(

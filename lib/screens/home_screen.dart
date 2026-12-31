@@ -39,10 +39,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _requestStartupPermissions() async {
     await NativeTransportChannel.requestAllPermissions();
-    final caps = await NativeTransportChannel.queryCapabilities();
-    if (!caps.bluetoothEnabled && caps.bluetoothAvailable) {
-      await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
-    }
   }
 
   void _editProfile() {

@@ -181,14 +181,10 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
 
     final mode = widget.invite.transport;
     if (mode == 'auto' && transport is NativeTransportChannel) {
-      if (!caps.wifiEnabled && !caps.bluetoothEnabled) {
-        _pendingRetryOnResume = true;
-        setState(() {
-          _hasError = true;
-          _statusNote = 'Turn on Wi-Fi (recommended) or Bluetooth so friends can scan and join.';
-        });
-        return;
-      }
+      setState(() {
+        _hasError = false;
+        _statusNote = 'Starting instant Wi-Fi hotspot for guests...';
+      });
       final res = await transport.hostDual(
         roomCode: widget.invite.roomCode,
         hostName: widget.localPlayer.name,
@@ -202,15 +198,13 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
           _liveInvite = _liveInvite.copyWith(btName: res.btName);
         }
         _hasError = !res.anyReady;
-        if (res.wifiDirect && res.bluetooth) {
-          _statusNote = 'Ready on Wi-Fi Direct & Bluetooth! Friends can scan the QR below.';
-        } else if (res.wifiDirect) {
-          _statusNote = 'Ready on Wi-Fi Direct! Friends can scan the QR below.';
+        if (res.wifiDirect) {
+          _statusNote = 'Hotspot ready! Guests just scan the QR below to join.';
         } else if (res.bluetooth) {
-          _statusNote = 'Ready on Bluetooth! Turn on Wi-Fi too for instant QR auto-join.';
+          _statusNote = 'Hosting on Bluetooth. Tap Turn on Wi-Fi for instant QR hotspot.';
         } else {
           _pendingRetryOnResume = true;
-          _statusNote = res.wifiError ?? res.btError ?? 'Turn on Wi-Fi or Bluetooth to host.';
+          _statusNote = res.wifiError ?? res.btError ?? 'Tap Turn on Wi-Fi to start instant QR hotspot.';
         }
       });
       session.setConnectionStatus(_statusNote ?? 'Hosting');
@@ -386,7 +380,7 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('SCAN TO AUTO-JOIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+              const Text('SCAN TO INSTANT-JOIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
               const SizedBox(height: 12),
               QrImageView(data: _liveInvite.encode(), size: 220),
               const SizedBox(height: 8),
@@ -397,12 +391,20 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
               const SizedBox(height: 6),
               BadgePill(
                 label: _liveInvite.hasDirectWifi
-                    ? 'DIRECT WI-FI QR READY'
-                    : (_btHostReady ? 'BLUETOOTH HOST READY' : 'WAITING FOR WI-FI...'),
+                    ? 'INSTANT HOTSPOT QR READY'
+                    : (_btHostReady ? 'BLUETOOTH HOST READY' : 'STARTING HOTSPOT...'),
                 color: _liveInvite.hasDirectWifi
                     ? CartoonTheme.mintSoft
                     : (_btHostReady ? CartoonTheme.skySoft : CartoonTheme.yellowSoft),
               ),
+              if (_liveInvite.hasDirectWifi) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Wi-Fi: ${_liveInvite.ssid}\nPass: ${_liveInvite.psk}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 11.5, color: CartoonTheme.mutedInk, fontWeight: FontWeight.w700),
+                ),
+              ],
               const SizedBox(height: 12),
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('CLOSE')),
             ],
@@ -517,15 +519,15 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
         child: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(4),
+              padding: const EdgeInsets.all(5),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: CartoonTheme.ink, width: 1.5),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: CartoonTheme.ink, width: 1.8),
               ),
               child: QrImageView(
                 data: _liveInvite.encode(),
-                size: 86,
+                size: 112,
                 padding: EdgeInsets.zero,
               ),
             ),
@@ -536,15 +538,24 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
                 children: [
                   Text(
                     'ROOM ${_liveInvite.roomCode}',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1.2),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, letterSpacing: 1.2),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     _liveInvite.hasDirectWifi
-                        ? 'Guests scan this QR to auto-connect to your lobby.'
-                        : 'Tap QR to enlarge. Enable Wi-Fi for instant auto-join.',
-                    style: const TextStyle(fontSize: 12, color: CartoonTheme.mutedInk, fontWeight: FontWeight.w600),
+                        ? 'Scan once from any guest phone to auto-connect & join!'
+                        : 'Preparing instant Wi-Fi hotspot QR... (tap to enlarge)',
+                    style: const TextStyle(fontSize: 12, color: CartoonTheme.mutedInk, fontWeight: FontWeight.w700),
                   ),
+                  if (_liveInvite.hasDirectWifi) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${_liveInvite.ssid} · ${_liveInvite.psk}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: CartoonTheme.mutedInk, fontWeight: FontWeight.w600),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
@@ -552,9 +563,9 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
                     children: [
                       if (_wifiHostReady)
                         BadgePill(
-                          label: _liveInvite.hasDirectWifi ? 'QR AUTO-JOIN ON' : 'WI-FI READY',
+                          label: _liveInvite.hasDirectWifi ? 'INSTANT JOIN READY' : 'HOTSPOT READY',
                           color: CartoonTheme.mintSoft,
-                          icon: Icons.wifi_rounded,
+                          icon: Icons.wifi_tethering_rounded,
                         ),
                       if (_btHostReady)
                         const BadgePill(

@@ -189,22 +189,17 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                         }
-                        if (wifiDirect.isSupported() && wifiDirect.isWifiEnabled()) {
+                        if (wifiDirect.isSupported()) {
                             wifiDirect.host(port, roomCode, hostName) { ok, err ->
                                 wifiOk = ok
                                 wifiErr = err
                                 finishOne()
                             }
                         } else {
-                            wifiErr = if (!wifiDirect.isSupported()) {
-                                "Wi-Fi Direct not supported"
-                            } else {
-                                "Wi-Fi is turned off"
-                            }
+                            wifiErr = "Wi-Fi hotspot / Wi-Fi Direct not supported"
                             finishOne()
                         }
                         if (bluetooth.isAvailable() && bluetooth.isEnabled()) {
-                            promptEnableBluetooth(discoverable = true)
                             bluetooth.host { ok, err ->
                                 btOk = ok
                                 btErr = err

@@ -104,10 +104,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Custom (3)'), findsOneWidget);
 
-    // Scroll to QR code section
-    await tester.ensureVisible(find.text('SCAN TO JOIN'));
+    // Scroll to Instant QR Hotspot section
+    await tester.ensureVisible(find.text('INSTANT QR HOTSPOT'));
     await tester.pumpAndSettle();
-    expect(find.text('SCAN TO JOIN'), findsOneWidget);
+    expect(find.text('INSTANT QR HOTSPOT'), findsOneWidget);
     expect(find.textContaining('ROOM  '), findsOneWidget);
     expect(find.textContaining('KEY '), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -213,7 +213,7 @@ void main() {
     await tester.scrollUntilVisible(find.text('ABOUT THE DEVELOPER'), 300);
     await tester.pumpAndSettle();
     expect(find.text('Akash Jangra'), findsOneWidget);
-    expect(find.text('VERSION 1.0.8'), findsOneWidget);
+    expect(find.text('VERSION 1.0.9'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

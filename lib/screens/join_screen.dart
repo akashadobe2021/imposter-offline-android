@@ -45,6 +45,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   bool _checkingCameraPermission = true;
   bool _torchOn = false;
   bool _showOtherDevices = false;
+  bool _showManualOptions = false;
   bool _autoJoined = false;
   bool _pendingDiscoveryOnResume = false;
   String? _cameraErrorText;
@@ -191,6 +192,9 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
     }
 
     // Fallback path: scan & auto-join the matching Imposter host over Wi-Fi Direct or Bluetooth.
+    if (mounted) {
+      setState(() => _showManualOptions = true);
+    }
     final preferred = invite.transport == 'bluetooth'
         ? TransportKind.bluetooth
         : TransportKind.wifiDirect;
@@ -511,13 +515,13 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
           children: [
             if (_isScanningQr) ...[
               const Text(
-                'Point your camera at the host’s QR code to auto-join.',
+                'Scan the host’s Lobby QR code to auto-connect & join!',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontWeight: FontWeight.w800),
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 12),
               SizedBox(
-                height: 260,
+                height: 320,
                 child: CartoonCard(
                   padding: EdgeInsets.zero,
                   child: ClipRRect(
@@ -526,7 +530,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
             ] else if (_invite != null) ...[
               CartoonCard(
                 color: CartoonTheme.mintSoft,
@@ -543,7 +547,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
                           ),
                           Text(
-                            'Host: ${_invite!.hostName} • ${_invite!.hasDirectWifi ? 'Direct Wi-Fi' : (_activeTransport == TransportKind.bluetooth ? 'Bluetooth' : 'Wi-Fi Direct')}',
+                            'Host: ${_invite!.hostName} • ${_invite!.hasDirectWifi ? 'Instant Wi-Fi' : (_activeTransport == TransportKind.bluetooth ? 'Bluetooth' : 'Wi-Fi Direct')}',
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ],
@@ -563,163 +567,197 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
             ],
-            CartoonCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text('OR ENTER ROOM CODE', style: TextStyle(fontWeight: FontWeight.w900)),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _codeController,
-                    textCapitalization: TextCapitalization.characters,
-                    maxLength: 6,
-                    decoration: const InputDecoration(
-                      hintText: 'e.g. A7K9P2',
-                      counterText: '',
+            if (_statusMessage != null) ...[
+              CartoonCard(
+                color: CartoonTheme.yellowSoft,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _statusMessage!,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  GameButton(
-                    label: _isDiscovering ? 'SCANNING...' : 'FIND NEARBY HOSTS',
-                    icon: Icons.radar_rounded,
-                    color: CartoonTheme.sky,
-                    textColor: CartoonTheme.ink,
-                    onTap: _isDiscovering ? null : () => _startDiscovery(),
-                  ),
-                  const SizedBox(height: 10),
-                  GameButton(
-                    label: 'SCAN VIA BLUETOOTH',
-                    icon: Icons.bluetooth_searching_rounded,
-                    color: CartoonTheme.purpleSoft,
-                    textColor: CartoonTheme.ink,
-                    height: 48,
-                    onTap: _isDiscovering
-                        ? null
-                        : () => _startDiscovery(preferred: TransportKind.bluetooth),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      GestureDetector(
+                    if (!_caps.wifiEnabled && _invite?.hasDirectWifi == true) ...[
+                      const SizedBox(height: 10),
+                      GameButton(
+                        label: 'TURN ON WI-FI & JOIN',
+                        icon: Icons.wifi_rounded,
+                        color: CartoonTheme.ink,
+                        height: 48,
                         onTap: () async {
+                          _pendingDiscoveryOnResume = true;
                           await NativeTransportChannel.openWifiPanel();
-                          await Future<void>.delayed(const Duration(seconds: 1));
-                          unawaited(_refreshCaps());
                         },
-                        child: BadgePill(
-                          label: _caps.wifiEnabled ? 'WI-FI ON' : 'TAP: WI-FI',
-                          color: _caps.wifiEnabled ? CartoonTheme.mintSoft : CartoonTheme.yellowSoft,
-                          icon: Icons.wifi_rounded,
-                        ),
                       ),
-                      GestureDetector(
-                        onTap: () async {
-                          await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
-                          await Future<void>.delayed(const Duration(seconds: 1));
-                          unawaited(_refreshCaps());
-                        },
-                        child: BadgePill(
-                          label: _caps.bluetoothEnabled ? 'BT ON' : 'TAP: BLUETOOTH',
-                          color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
-                          icon: Icons.bluetooth_rounded,
-                        ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            TextButton.icon(
+              onPressed: () => setState(() => _showManualOptions = !_showManualOptions),
+              icon: Icon(
+                _showManualOptions ? Icons.expand_less_rounded : Icons.tune_rounded,
+                color: CartoonTheme.mutedInk,
+              ),
+              label: Text(
+                _showManualOptions ? 'Hide Manual / Bluetooth Options' : 'Manual / Bluetooth Fallback',
+                style: const TextStyle(fontWeight: FontWeight.w800, color: CartoonTheme.mutedInk),
+              ),
+            ),
+            if (_showManualOptions) ...[
+              const SizedBox(height: 6),
+              CartoonCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('OR ENTER ROOM CODE', style: TextStyle(fontWeight: FontWeight.w900)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _codeController,
+                      textCapitalization: TextCapitalization.characters,
+                      maxLength: 6,
+                      decoration: const InputDecoration(
+                        hintText: 'e.g. A7K9P2',
+                        counterText: '',
                       ),
-                      if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
+                    ),
+                    const SizedBox(height: 12),
+                    GameButton(
+                      label: _isDiscovering ? 'SCANNING...' : 'FIND NEARBY HOSTS',
+                      icon: Icons.radar_rounded,
+                      color: CartoonTheme.sky,
+                      textColor: CartoonTheme.ink,
+                      onTap: _isDiscovering ? null : () => _startDiscovery(),
+                    ),
+                    const SizedBox(height: 10),
+                    GameButton(
+                      label: 'SCAN VIA BLUETOOTH',
+                      icon: Icons.bluetooth_searching_rounded,
+                      color: CartoonTheme.purpleSoft,
+                      textColor: CartoonTheme.ink,
+                      height: 48,
+                      onTap: _isDiscovering
+                          ? null
+                          : () => _startDiscovery(preferred: TransportKind.bluetooth),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
                         GestureDetector(
                           onTap: () async {
-                            await NativeTransportChannel.openLocationSettings();
+                            await NativeTransportChannel.openWifiPanel();
                             await Future<void>.delayed(const Duration(seconds: 1));
                             unawaited(_refreshCaps());
                           },
-                          child: const BadgePill(
-                            label: 'TAP: LOCATION',
-                            color: CartoonTheme.orangeSoft,
-                            icon: Icons.location_on_rounded,
+                          child: BadgePill(
+                            label: _caps.wifiEnabled ? 'WI-FI ON' : 'TAP: WI-FI',
+                            color: _caps.wifiEnabled ? CartoonTheme.mintSoft : CartoonTheme.yellowSoft,
+                            icon: Icons.wifi_rounded,
                           ),
                         ),
-                    ],
+                        GestureDetector(
+                          onTap: () async {
+                            await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
+                            await Future<void>.delayed(const Duration(seconds: 1));
+                            unawaited(_refreshCaps());
+                          },
+                          child: BadgePill(
+                            label: _caps.bluetoothEnabled ? 'BT ON' : 'TAP: BLUETOOTH',
+                            color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
+                            icon: Icons.bluetooth_rounded,
+                          ),
+                        ),
+                        if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
+                          GestureDetector(
+                            onTap: () async {
+                              await NativeTransportChannel.openLocationSettings();
+                              await Future<void>.delayed(const Duration(seconds: 1));
+                              unawaited(_refreshCaps());
+                            },
+                            child: const BadgePill(
+                              label: 'TAP: LOCATION',
+                              color: CartoonTheme.orangeSoft,
+                              icon: Icons.location_on_rounded,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'NEARBY GAME HOSTS',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 1.0, color: CartoonTheme.mutedInk),
                   ),
+                  if (otherPeers.isNotEmpty)
+                    TextButton(
+                      onPressed: () => setState(() => _showOtherDevices = !_showOtherDevices),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: Text(
+                        _showOtherDevices
+                            ? 'HIDE OTHER (${otherPeers.length})'
+                            : 'SHOW ALL (+${otherPeers.length})',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900),
+                      ),
+                    ),
                 ],
               ),
-            ),
-            if (_statusMessage != null) ...[
-              const SizedBox(height: 12),
-              BadgePill(
-                label: _statusMessage!,
-                color: CartoonTheme.yellowSoft,
-                icon: Icons.info_outline_rounded,
-                maxLines: 3,
-              ),
+              const SizedBox(height: 8),
+              if (visiblePeers.isEmpty)
+                CartoonCard(
+                  color: CartoonTheme.surface,
+                  child: Text(
+                    otherPeers.isNotEmpty
+                        ? 'No Imposter Party host found yet (${otherPeers.length} unrelated Wi-Fi devices hidden). Make sure the host opened the Lobby.'
+                        : 'No nearby hosts found yet. Make sure the host has opened the Lobby.',
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              else
+                ...visiblePeers.map(
+                  (peer) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: CartoonCard(
+                      color: peer.isImposterHost ? CartoonTheme.mintSoft : CartoonTheme.surface,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          peer.transport == TransportKind.bluetooth
+                              ? Icons.bluetooth_connected_rounded
+                              : Icons.wifi_tethering_rounded,
+                          color: peer.isImposterHost ? CartoonTheme.mint : CartoonTheme.purple,
+                          size: 30,
+                        ),
+                        title: Text(peer.name, style: const TextStyle(fontWeight: FontWeight.w900)),
+                        subtitle: Text(
+                          peer.isImposterHost ? 'Imposter Party Host' : peer.id,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        trailing: FilledButton(
+                          onPressed: () => _joinPeer(peer),
+                          child: const Text('JOIN'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'NEARBY GAME HOSTS',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 1.0, color: CartoonTheme.mutedInk),
-                ),
-                if (otherPeers.isNotEmpty)
-                  TextButton(
-                    onPressed: () => setState(() => _showOtherDevices = !_showOtherDevices),
-                    style: TextButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: Text(
-                      _showOtherDevices
-                          ? 'HIDE OTHER (${otherPeers.length})'
-                          : 'SHOW ALL (+${otherPeers.length})',
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (visiblePeers.isEmpty)
-              CartoonCard(
-                color: CartoonTheme.surface,
-                child: Text(
-                  otherPeers.isNotEmpty
-                      ? 'No Imposter Party host found yet (${otherPeers.length} unrelated Wi-Fi devices hidden). Make sure the host opened the Lobby and Wi-Fi is ON.'
-                      : 'No nearby hosts found yet. Make sure the host has opened the Lobby and Wi-Fi / Bluetooth is enabled.',
-                  textAlign: TextAlign.center,
-                ),
-              )
-            else
-              ...visiblePeers.map(
-                (peer) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: CartoonCard(
-                    color: peer.isImposterHost ? CartoonTheme.mintSoft : CartoonTheme.surface,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        peer.transport == TransportKind.bluetooth
-                            ? Icons.bluetooth_connected_rounded
-                            : Icons.wifi_tethering_rounded,
-                        color: peer.isImposterHost ? CartoonTheme.mint : CartoonTheme.purple,
-                        size: 30,
-                      ),
-                      title: Text(peer.name, style: const TextStyle(fontWeight: FontWeight.w900)),
-                      subtitle: Text(
-                        peer.isImposterHost ? 'Imposter Party Host' : peer.id,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      trailing: FilledButton(
-                        onPressed: () => _joinPeer(peer),
-                        child: const Text('JOIN'),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
           ],
         ),
       ),
