@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Exclude per-installation UUID and local sync state so reinstalls create a new installation_uuid -->
-    <exclude domain="file" path="datastore/installation_identity.preferences_pb" />
-    <!-- Allow opaque reset-detection hint metadata to survive backup/restore -->
+    <!-- Allowlist mode: ONLY opaque reset-detection hint metadata is backed up.
+         datastore/installation_identity.preferences_pb is excluded automatically
+         so reinstalls generate a fresh installation_uuid. -->
     <include domain="file" path="datastore/device_identity_hint.preferences_pb" />
 </full-backup-content>

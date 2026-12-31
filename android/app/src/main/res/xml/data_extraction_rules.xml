@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- Exclude per-installation UUID so reinstalls are counted accurately as new installations -->
-        <exclude domain="file" path="datastore/installation_identity.preferences_pb" />
-        <!-- Keep opaque device_record_id hint for transparent reset/recovery reporting -->
+        <!-- Allowlist mode: ONLY opaque device_record_id hint metadata is backed up.
+             datastore/installation_identity.preferences_pb is excluded automatically
+             so reinstalls generate a fresh installation_uuid. -->
         <include domain="file" path="datastore/device_identity_hint.preferences_pb" />
     </cloud-backup>
     <device-transfer>
