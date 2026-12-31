@@ -93,6 +93,36 @@ class NativeTransportChannel implements LocalTransport {
     }
   }
 
+  static Future<bool> hasCameraPermission() async {
+    try {
+      return await _channel.invokeMethod<bool>('hasCameraPermission') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  static Future<bool> requestCameraPermission() async {
+    try {
+      return await _channel.invokeMethod<bool>('requestCameraPermission') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  static Future<void> openAppSettings() async {
+    try {
+      await _channel.invokeMethod('openAppSettings');
+    } on MissingPluginException {
+      // Ignored in tests.
+    } on PlatformException {
+      // Ignored if settings screen cannot be launched.
+    }
+  }
+
   Future<void> switchTransport(TransportKind next) async {
     if (_activeKind == next) return;
     await stop();

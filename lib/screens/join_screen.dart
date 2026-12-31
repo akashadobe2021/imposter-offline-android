@@ -27,8 +27,10 @@ class JoinScreen extends StatefulWidget {
   State<JoinScreen> createState() => _JoinScreenState();
 }
 
-class _JoinScreenState extends State<JoinScreen> {
+class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   final TextEditingController _codeController = TextEditingController();
+  late final MobileScannerController _scannerController;
+
   NativeTransportChannel? _transport;
   StreamSubscription<List<PeerInfo>>? _peersSub;
 
@@ -38,10 +40,82 @@ class _JoinScreenState extends State<JoinScreen> {
   String? _statusMessage;
   bool _isScanningQr = true;
   bool _isDiscovering = false;
+  bool _cameraPermissionGranted = false;
+  bool _checkingCameraPermission = true;
+  bool _torchOn = false;
+  String? _cameraErrorText;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scannerController = MobileScannerController(
+      autoStart: false,
+      facing: CameraFacing.back,
+      detectionSpeed: DetectionSpeed.noDuplicates,
+    );
+    unawaited(_initCamera());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_isScanningQr || !_cameraPermissionGranted) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        unawaited(_startScannerSafely());
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        unawaited(_scannerController.stop());
+        break;
+    }
+  }
+
+  Future<void> _initCamera({bool promptIfNeeded = true}) async {
+    if (mounted) {
+      setState(() {
+        _checkingCameraPermission = true;
+        _cameraErrorText = null;
+      });
+    }
+    final alreadyGranted = await NativeTransportChannel.hasCameraPermission();
+    final granted = alreadyGranted ||
+        (promptIfNeeded && await NativeTransportChannel.requestCameraPermission());
+    if (!mounted) return;
+    setState(() {
+      _cameraPermissionGranted = granted;
+      _checkingCameraPermission = false;
+    });
+    if (granted && _isScanningQr) {
+      await _startScannerSafely();
+    }
+  }
+
+  Future<void> _startScannerSafely() async {
+    try {
+      await _scannerController.start();
+      if (mounted) setState(() => _cameraErrorText = null);
+    } on MobileScannerException catch (e) {
+      if (!mounted) return;
+      final detail = e.errorDetails?.message;
+      setState(() {
+        _cameraErrorText = detail?.isNotEmpty == true
+            ? '${e.errorCode.name}: $detail'
+            : e.errorCode.name;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _cameraErrorText = e.toString());
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _codeController.dispose();
+    _scannerController.dispose();
     _peersSub?.cancel();
     _transport?.stop();
     _transport?.dispose();
@@ -49,13 +123,19 @@ class _JoinScreenState extends State<JoinScreen> {
   }
 
   Future<void> _handleInvite(RoomInvite invite) async {
+    await _scannerController.stop();
+    if (!mounted) return;
     setState(() {
       _invite = invite;
       _isScanningQr = false;
       _codeController.text = invite.roomCode;
       _statusMessage = 'Room ${invite.roomCode} detected! Looking for ${invite.hostName} nearby...';
     });
-    await _startDiscovery(preferred: invite.transport == 'bluetooth' ? TransportKind.bluetooth : TransportKind.wifiDirect);
+    await _startDiscovery(
+      preferred: invite.transport == 'bluetooth'
+          ? TransportKind.bluetooth
+          : TransportKind.wifiDirect,
+    );
   }
 
   Future<void> _startDiscovery({TransportKind preferred = TransportKind.wifiDirect}) async {
@@ -124,6 +204,169 @@ class _JoinScreenState extends State<JoinScreen> {
     );
   }
 
+  Widget _buildScannerBox() {
+    if (_checkingCameraPermission) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(color: CartoonTheme.purple),
+            SizedBox(height: 12),
+            Text('Starting camera...', style: TextStyle(fontWeight: FontWeight.w800)),
+          ],
+        ),
+      );
+    }
+
+    if (!_cameraPermissionGranted) {
+      return Container(
+        color: CartoonTheme.ink,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.no_photography_rounded, color: CartoonTheme.yellow, size: 42),
+            const SizedBox(height: 10),
+            const Text(
+              'Camera permission needed to scan QR codes.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: () => unawaited(_initCamera(promptIfNeeded: true)),
+                  icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                  label: const Text('ALLOW CAMERA'),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+                  onPressed: () => unawaited(NativeTransportChannel.openAppSettings()),
+                  child: const Text('OPEN SETTINGS'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_cameraErrorText != null) {
+      return _buildCameraErrorFallback(_cameraErrorText!);
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        MobileScanner(
+          controller: _scannerController,
+          onDetect: (capture) {
+            if (!_isScanningQr) return;
+            final raw = capture.barcodes.firstOrNull?.rawValue;
+            if (raw == null) return;
+            try {
+              final invite = RoomInvite.decode(raw);
+              unawaited(_handleInvite(invite));
+            } catch (e) {
+              setState(() => _statusMessage = 'Invalid QR: $e');
+            }
+          },
+          errorBuilder: (context, error, child) {
+            final detail = error.errorDetails?.message;
+            final msg = detail?.isNotEmpty == true
+                ? '${error.errorCode.name}: $detail'
+                : error.errorCode.name;
+            return _buildCameraErrorFallback(msg);
+          },
+        ),
+        Positioned(
+          top: 10,
+          right: 10,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _scannerIconButton(
+                icon: _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
+                tooltip: 'Toggle flash',
+                onTap: () {
+                  unawaited(_scannerController.toggleTorch());
+                  setState(() => _torchOn = !_torchOn);
+                },
+              ),
+              const SizedBox(width: 8),
+              _scannerIconButton(
+                icon: Icons.cameraswitch_rounded,
+                tooltip: 'Switch camera',
+                onTap: () => unawaited(_scannerController.switchCamera()),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _scannerIconButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) =>
+      Material(
+        color: CartoonTheme.ink.withValues(alpha: 0.65),
+        shape: const CircleBorder(),
+        child: IconButton(
+          icon: Icon(icon, color: Colors.white, size: 20),
+          tooltip: tooltip,
+          onPressed: onTap,
+        ),
+      );
+
+  Widget _buildCameraErrorFallback(String message) => Container(
+        color: CartoonTheme.ink,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.error_outline_rounded, color: CartoonTheme.yellow, size: 40),
+            const SizedBox(height: 8),
+            const Text(
+              'Camera could not start',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 16),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: () => unawaited(_initCamera(promptIfNeeded: true)),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('RETRY'),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+                  onPressed: () => unawaited(NativeTransportChannel.openAppSettings()),
+                  child: const Text('SETTINGS'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -144,19 +387,7 @@ class _JoinScreenState extends State<JoinScreen> {
                 padding: EdgeInsets.zero,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(19),
-                  child: MobileScanner(
-                    onDetect: (capture) {
-                      if (!_isScanningQr) return;
-                      final raw = capture.barcodes.firstOrNull?.rawValue;
-                      if (raw == null) return;
-                      try {
-                        final invite = RoomInvite.decode(raw);
-                        unawaited(_handleInvite(invite));
-                      } catch (e) {
-                        setState(() => _statusMessage = 'Invalid QR: $e');
-                      }
-                    },
-                  ),
+                  child: _buildScannerBox(),
                 ),
               ),
             ),
@@ -185,10 +416,13 @@ class _JoinScreenState extends State<JoinScreen> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.refresh_rounded),
-                    onPressed: () => setState(() {
-                      _isScanningQr = true;
-                      _invite = null;
-                    }),
+                    onPressed: () {
+                      setState(() {
+                        _isScanningQr = true;
+                        _invite = null;
+                      });
+                      unawaited(_initCamera(promptIfNeeded: true));
+                    },
                   ),
                 ],
               ),

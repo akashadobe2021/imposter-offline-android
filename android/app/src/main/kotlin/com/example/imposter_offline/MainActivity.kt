@@ -64,6 +64,24 @@ class MainActivity : FlutterActivity() {
                     "bluetoothEnabled" -> result.success(bluetooth.isEnabled())
 
                     "requestPermissions" -> requestTransportPermissions(transport, result)
+                    "hasCameraPermission" -> {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.CAMERA,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        result.success(granted)
+                    }
+                    "requestCameraPermission" -> requestCameraPermission(result)
+                    "openAppSettings" -> {
+                        val intent = android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", packageName, null),
+                        ).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    }
 
                     "host" -> {
                         val port = call.argument<Int>("port") ?: 45678
@@ -147,6 +165,24 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private var pendingCameraPermissionResult: MethodChannel.Result? = null
+    private val cameraPermissionRequestCode = 4093
+
+    private fun requestCameraPermission(result: MethodChannel.Result) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            result.success(true)
+            return
+        }
+        pendingCameraPermissionResult = result
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.CAMERA),
+            cameraPermissionRequestCode,
+        )
+    }
+
     private fun requestTransportPermissions(transport: String, result: MethodChannel.Result) {
         val required = mutableListOf<String>()
         if (transport == "bluetooth") {
@@ -186,6 +222,11 @@ class MainActivity : FlutterActivity() {
                 grantResults.all { it == PackageManager.PERMISSION_GRANTED }
             pendingPermissionResult?.success(allGranted)
             pendingPermissionResult = null
+        } else if (requestCode == cameraPermissionRequestCode) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingCameraPermissionResult?.success(granted)
+            pendingCameraPermissionResult = null
         }
     }
 
