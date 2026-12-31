@@ -61,7 +61,7 @@ jobs:
       - name: Build release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.6.apk
 
       - name: Clean up temporary keystore files
         if: always()
@@ -70,20 +70,20 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImposterParty-v1.0.5-apk
-          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk
+          name: ImposterParty-v1.0.6-apk
+          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.6.apk
           retention-days: 30
 
-      - name: Attach APK to GitHub Release v1.0.5
+      - name: Attach APK to GitHub Release v1.0.6
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.5 >/dev/null 2>&1; then
-            gh release upload v1.0.5 build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk --clobber
+          if gh release view v1.0.6 >/dev/null 2>&1; then
+            gh release upload v1.0.6 build/app/outputs/flutter-apk/ImposterParty-v1.0.6.apk --clobber
           else
-            gh release create v1.0.5 build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk \
-              --title "Imposter Party v1.0.5" \
-              --notes "New in v1.0.5: Settings gear icon with About the Developer (Akash Jangra), Sound & Haptics feedback, 4 new word packs (India & Desi, Animals, Party & Fun, Tech & Gaming — 144 curated words total), cross-round Scoreboard & Play Next Round button, and golden cartoon splash screen." \
+            gh release create v1.0.6 build/app/outputs/flutter-apk/ImposterParty-v1.0.6.apk \
+              --title "Imposter Party v1.0.6" \
+              --notes "Multi-device fixes: random unique player name & matching icon per device (with dice re-roll), upfront permission requests (Camera, Nearby Wi-Fi, Bluetooth Scan/Connect/Advertise, Location <=12), one-tap Wi-Fi/BT/Location enable prompts, Wi-Fi Direct DNS-SD room advertising & TCP retry/queue, insecure Bluetooth RFCOMM (no forced PIN pairing), and real socket-connect handshake." \
               --latest
           fi

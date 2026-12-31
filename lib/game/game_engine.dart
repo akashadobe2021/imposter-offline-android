@@ -285,6 +285,58 @@ class GameEngine {
     '🐻',
   ];
 
+  static const _spyAdjectives = <String>[
+    'Shadow',
+    'Clever',
+    'Stealth',
+    'Agent',
+    'Cosmic',
+    'Turbo',
+    'Sneaky',
+    'Golden',
+    'Mystic',
+    'Swift',
+    'Lucky',
+    'Breezy',
+    'Bold',
+    'Chill',
+    'Hyper',
+    'Funky',
+  ];
+
+  static const _avatarAnimals = <({String name, String emoji})>[
+    (name: 'Fox', emoji: '🦊'),
+    (name: 'Frog', emoji: '🐸'),
+    (name: 'Panda', emoji: '🐼'),
+    (name: 'Tiger', emoji: '🐯'),
+    (name: 'Penguin', emoji: '🐧'),
+    (name: 'Unicorn', emoji: '🦄'),
+    (name: 'Koala', emoji: '🐨'),
+    (name: 'Octopus', emoji: '🐙'),
+    (name: 'Lion', emoji: '🦁'),
+    (name: 'Bee', emoji: '🐝'),
+    (name: 'Butterfly', emoji: '🦋'),
+    (name: 'Turtle', emoji: '🐢'),
+    (name: 'Owl', emoji: '🦉'),
+    (name: 'Dolphin', emoji: '🐬'),
+    (name: 'Dino', emoji: '🦖'),
+    (name: 'Cat', emoji: '🐱'),
+    (name: 'Pup', emoji: '🐶'),
+    (name: 'Monkey', emoji: '🐵'),
+    (name: 'Bunny', emoji: '🐰'),
+    (name: 'Bear', emoji: '🐻'),
+  ];
+
+  /// Generates a fun, distinct default player badge (e.g. "Clever Owl 42" + 🦉)
+  /// so different phones don't all default to the same name and icon.
+  static ({String name, String avatar}) randomPlayerIdentity({Random? random}) {
+    final rng = random ?? Random();
+    final adj = _spyAdjectives[rng.nextInt(_spyAdjectives.length)];
+    final animal = _avatarAnimals[rng.nextInt(_avatarAnimals.length)];
+    final numTag = 10 + rng.nextInt(90);
+    return (name: '$adj ${animal.name} $numTag', avatar: animal.emoji);
+  }
+
   Map<String, RoleCard> deal(
     List<Player> players,
     GameConfig config, {

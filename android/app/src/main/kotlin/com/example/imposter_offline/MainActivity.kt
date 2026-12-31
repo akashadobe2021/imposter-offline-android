@@ -1,11 +1,18 @@
 package com.example.imposter_offline
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -20,10 +27,16 @@ class MainActivity : FlutterActivity() {
     private val methodChannelName = "imposter/local_transport"
     private val eventChannelName = "imposter/local_transport/events"
     private val permissionRequestCode = 4092
+    private val cameraPermissionRequestCode = 4093
+    private val allPermissionsRequestCode = 4094
+    private val enableBtRequestCode = 4095
+    private val discoverableBtRequestCode = 4096
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingCameraPermissionResult: MethodChannel.Result? = null
+    private var pendingAllPermissionsResult: MethodChannel.Result? = null
 
     private lateinit var wifiDirect: WifiDirectTransportManager
     private lateinit var bluetooth: BluetoothTransportManager
@@ -74,18 +87,11 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 val transport = call.argument<String>("transport") ?: "wifi_direct"
                 when (call.method) {
-                    "capabilities" -> result.success(
-                        mapOf(
-                            "wifiDirectAvailable" to wifiDirect.isSupported(),
-                            "bluetoothAvailable" to bluetooth.isAvailable(),
-                            "bluetoothEnabled" to bluetooth.isEnabled(),
-                            "sdkInt" to Build.VERSION.SDK_INT,
-                        )
-                    )
-
+                    "capabilities" -> result.success(buildCapabilitiesMap())
                     "wifiDirectSupported" -> result.success(wifiDirect.isSupported())
                     "bluetoothEnabled" -> result.success(bluetooth.isEnabled())
 
+                    "requestAllPermissions" -> requestAllRequiredPermissions(result)
                     "requestPermissions" -> requestTransportPermissions(transport, result)
                     "hasCameraPermission" -> {
                         val granted = ContextCompat.checkSelfPermission(
@@ -95,12 +101,25 @@ class MainActivity : FlutterActivity() {
                         result.success(granted)
                     }
                     "requestCameraPermission" -> requestCameraPermission(result)
+
+                    "ensureBluetoothEnabled" -> {
+                        promptEnableBluetooth(discoverable = call.argument<Boolean>("discoverable") == true)
+                        result.success(true)
+                    }
+                    "openWifiPanel" -> {
+                        openWifiSettingsPanel()
+                        result.success(true)
+                    }
+                    "openLocationSettings" -> {
+                        openLocationSettings()
+                        result.success(true)
+                    }
                     "openAppSettings" -> {
-                        val intent = android.content.Intent(
-                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.fromParts("package", packageName, null),
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
                         ).apply {
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
                         result.success(true)
@@ -108,7 +127,10 @@ class MainActivity : FlutterActivity() {
 
                     "host" -> {
                         val port = call.argument<Int>("port") ?: 45678
+                        val roomCode = call.argument<String>("roomCode") ?: ""
+                        val hostName = call.argument<String>("hostName") ?: "Host"
                         if (transport == "bluetooth") {
+                            promptEnableBluetooth(discoverable = true)
                             bluetooth.host { ok, err ->
                                 mainHandler.post {
                                     if (ok) result.success(true)
@@ -116,7 +138,7 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                         } else {
-                            wifiDirect.host(port) { ok, err ->
+                            wifiDirect.host(port, roomCode, hostName) { ok, err ->
                                 mainHandler.post {
                                     if (ok) result.success(true)
                                     else result.error("WIFI_HOST_ERROR", err, null)
@@ -127,6 +149,9 @@ class MainActivity : FlutterActivity() {
 
                     "startDiscovery" -> {
                         if (transport == "bluetooth") {
+                            if (!bluetooth.isEnabled()) {
+                                promptEnableBluetooth(discoverable = false)
+                            }
                             bluetooth.startDiscovery { ok, err ->
                                 mainHandler.post {
                                     if (ok) result.success(true)
@@ -188,8 +213,87 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private var pendingCameraPermissionResult: MethodChannel.Result? = null
-    private val cameraPermissionRequestCode = 4093
+    private fun buildCapabilitiesMap(): Map<String, Any> {
+        val locationMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locationEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            locationMgr?.isLocationEnabled == true
+        } else {
+            @Suppress("DEPRECATION")
+            locationMgr?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true ||
+                locationMgr?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true
+        }
+        return mapOf(
+            "wifiDirectAvailable" to wifiDirect.isSupported(),
+            "wifiEnabled" to wifiDirect.isWifiEnabled(),
+            "bluetoothAvailable" to bluetooth.isAvailable(),
+            "bluetoothEnabled" to bluetooth.isEnabled(),
+            "locationEnabled" to locationEnabled,
+            "sdkInt" to Build.VERSION.SDK_INT,
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun promptEnableBluetooth(discoverable: Boolean) {
+        if (!bluetooth.isAvailable()) return
+        try {
+            if (discoverable) {
+                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+                }
+                startActivityForResult(intent, discoverableBtRequestCode)
+            } else if (!bluetooth.isEnabled()) {
+                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                startActivityForResult(intent, enableBtRequestCode)
+            }
+        } catch (_: Exception) {
+            // Permission may not yet be granted; Dart shows a manual chip.
+        }
+    }
+
+    private fun openWifiSettingsPanel() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+        }
+    }
+
+    private fun openLocationSettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+    }
+
+    private fun allRequiredPermissions(): List<String> {
+        val list = mutableListOf(Manifest.permission.CAMERA)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list.add(Manifest.permission.BLUETOOTH_SCAN)
+            list.add(Manifest.permission.BLUETOOTH_CONNECT)
+            list.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            list.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        return list.distinct()
+    }
+
+    private fun requestAllRequiredPermissions(result: MethodChannel.Result) {
+        val missing = allRequiredPermissions().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            result.success(true)
+            return
+        }
+        pendingAllPermissionsResult = result
+        ActivityCompat.requestPermissions(this, missing.toTypedArray(), allPermissionsRequestCode)
+    }
 
     private fun requestCameraPermission(result: MethodChannel.Result) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
@@ -212,6 +316,7 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 required.add(Manifest.permission.BLUETOOTH_SCAN)
                 required.add(Manifest.permission.BLUETOOTH_CONNECT)
+                required.add(Manifest.permission.BLUETOOTH_ADVERTISE)
             } else {
                 required.add(Manifest.permission.ACCESS_FINE_LOCATION)
             }
@@ -240,16 +345,25 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == permissionRequestCode) {
-            val allGranted = grantResults.isNotEmpty() &&
-                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-            pendingPermissionResult?.success(allGranted)
-            pendingPermissionResult = null
-        } else if (requestCode == cameraPermissionRequestCode) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-            pendingCameraPermissionResult?.success(granted)
-            pendingCameraPermissionResult = null
+        when (requestCode) {
+            permissionRequestCode -> {
+                val allGranted = grantResults.isNotEmpty() &&
+                    grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+                pendingPermissionResult?.success(allGranted)
+                pendingPermissionResult = null
+            }
+            cameraPermissionRequestCode -> {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                pendingCameraPermissionResult?.success(granted)
+                pendingCameraPermissionResult = null
+            }
+            allPermissionsRequestCode -> {
+                val allGranted = grantResults.isNotEmpty() &&
+                    grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+                pendingAllPermissionsResult?.success(allGranted)
+                pendingAllPermissionsResult = null
+            }
         }
     }
 

@@ -15,13 +15,14 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 
 /**
  * Native Android Bluetooth Classic RFCOMM fallback transport manager.
  *
- * Uses the same raw length-prefixed byte framing as WifiDirectTransportManager
- * so higher-level Dart protocol messages remain 100% transport-agnostic.
+ * Uses insecure RFCOMM sockets so nearby players can connect directly without
+ * manual PIN pairing dialogs, and queues outgoing bytes until connected.
  */
 class BluetoothTransportManager(
     private val context: Context,
@@ -29,7 +30,7 @@ class BluetoothTransportManager(
 ) {
     companion object {
         private val APP_UUID: UUID = UUID.fromString("8f3c6a10-4b7d-4e92-a2c1-9d8e7f6a5b4c")
-        private const val SERVICE_NAME = "ImposterOfflineGame"
+        private const val SERVICE_NAME = "ImposterPartyGame"
     }
 
     private val adapter: BluetoothAdapter? =
@@ -39,9 +40,11 @@ class BluetoothTransportManager(
     private var isHost = false
     private var receiverRegistered = false
     private var serverSocket: BluetoothServerSocket? = null
+    @Volatile
     private var clientSocket: BluetoothSocket? = null
     private val hostPeerSockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val discoveredDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    private val pendingClientBytes = ConcurrentLinkedQueue<ByteArray>()
 
     private val receiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -68,23 +71,25 @@ class BluetoothTransportManager(
     fun host(onResult: (Boolean, String?) -> Unit) {
         val bt = adapter
         if (bt == null || !bt.isEnabled) {
-            onResult(false, "Bluetooth is unavailable or disabled.")
+            onResult(false, "Bluetooth is off. Please enable Bluetooth to host nearby.")
             return
         }
         isHost = true
+        pendingClientBytes.clear()
         executor.execute {
             try {
                 serverSocket?.close()
-                val server = bt.listenUsingRfcommWithServiceRecord(SERVICE_NAME, APP_UUID)
+                // Insecure RFCOMM allows nearby friends to join without PIN pairing.
+                val server = bt.listenUsingInsecureRfcommWithServiceRecord(SERVICE_NAME, APP_UUID)
                 serverSocket = server
-                emitState("hosting", "Bluetooth RFCOMM server listening")
+                emitState("hosting", "Bluetooth game server listening")
                 onResult(true, null)
 
                 while (true) {
                     val socket = server.accept() ?: break
                     val peerId = socket.remoteDevice?.address ?: "bt-${System.currentTimeMillis()}"
                     hostPeerSockets[peerId] = socket
-                    emitState("peer_connected", "Peer joined via Bluetooth", peerId)
+                    emitState("peer_connected", "Player joined via Bluetooth", peerId)
                     readLoop(peerId, socket)
                 }
             } catch (e: Exception) {
@@ -98,7 +103,7 @@ class BluetoothTransportManager(
     fun startDiscovery(onResult: (Boolean, String?) -> Unit) {
         val bt = adapter
         if (bt == null || !bt.isEnabled) {
-            onResult(false, "Bluetooth is unavailable or disabled.")
+            onResult(false, "Bluetooth is off. Please enable Bluetooth to find hosts.")
             return
         }
         isHost = false
@@ -115,7 +120,7 @@ class BluetoothTransportManager(
         if (bt.isDiscovering) bt.cancelDiscovery()
         val started = bt.startDiscovery()
         if (started) {
-            emitState("discovering", "Scanning nearby Bluetooth devices")
+            emitState("discovering", "Scanning nearby Bluetooth devices...")
             onResult(true, null)
         } else {
             onResult(false, "Failed to start Bluetooth discovery.")
@@ -126,9 +131,11 @@ class BluetoothTransportManager(
     fun connect(peerId: String, onResult: (Boolean, String?) -> Unit) {
         val bt = adapter
         if (bt == null || !bt.isEnabled) {
-            onResult(false, "Bluetooth is unavailable or disabled.")
+            onResult(false, "Bluetooth is off. Please enable Bluetooth first.")
             return
         }
+        isHost = false
+        pendingClientBytes.clear()
         val device = discoveredDevices[peerId] ?: runCatching { bt.getRemoteDevice(peerId) }.getOrNull()
         if (device == null) {
             onResult(false, "Bluetooth device $peerId not found.")
@@ -138,10 +145,11 @@ class BluetoothTransportManager(
             try {
                 if (bt.isDiscovering) bt.cancelDiscovery()
                 clientSocket?.close()
-                val socket = device.createRfcommSocketToServiceRecord(APP_UUID)
+                val socket = device.createInsecureRfcommSocketToServiceRecord(APP_UUID)
                 socket.connect()
                 clientSocket = socket
-                emitState("connected", "Connected via Bluetooth RFCOMM", peerId)
+                flushPendingClientBytes(socket)
+                emitState("connected", "Connected via Bluetooth", peerId)
                 onResult(true, null)
                 readLoop(peerId, socket)
             } catch (e: Exception) {
@@ -151,9 +159,38 @@ class BluetoothTransportManager(
         }
     }
 
+    private fun flushPendingClientBytes(socket: BluetoothSocket) {
+        try {
+            val out = BufferedOutputStream(socket.outputStream)
+            while (true) {
+                val next = pendingClientBytes.poll() ?: break
+                out.write(next)
+            }
+            out.flush()
+        } catch (_: Exception) {
+            // Read loop handles disconnect.
+        }
+    }
+
     fun sendTo(peerId: String, bytes: ByteArray) {
         executor.execute {
-            val socket = if (isHost) hostPeerSockets[peerId] else clientSocket
+            if (!isHost) {
+                val socket = clientSocket
+                if (socket == null || !socket.isConnected) {
+                    pendingClientBytes.add(bytes)
+                    return@execute
+                }
+                try {
+                    val out = BufferedOutputStream(socket.outputStream)
+                    out.write(bytes)
+                    out.flush()
+                } catch (_: Exception) {
+                    handleSocketClosed(peerId)
+                }
+                return@execute
+            }
+
+            val socket = hostPeerSockets[peerId]
             if (socket == null || !socket.isConnected) return@execute
             try {
                 val out = BufferedOutputStream(socket.outputStream)
@@ -168,7 +205,11 @@ class BluetoothTransportManager(
     fun broadcast(bytes: ByteArray) {
         executor.execute {
             if (!isHost) {
-                val socket = clientSocket ?: return@execute
+                val socket = clientSocket
+                if (socket == null || !socket.isConnected) {
+                    pendingClientBytes.add(bytes)
+                    return@execute
+                }
                 try {
                     val out = BufferedOutputStream(socket.outputStream)
                     out.write(bytes)
@@ -261,6 +302,7 @@ class BluetoothTransportManager(
     @SuppressLint("MissingPermission")
     fun stop() {
         runCatching {
+            pendingClientBytes.clear()
             if (adapter?.isDiscovering == true) adapter.cancelDiscovery()
             serverSocket?.close()
             serverSocket = null

@@ -9,12 +9,16 @@ class DeviceCapabilities {
     required this.wifiDirectAvailable,
     required this.bluetoothAvailable,
     required this.bluetoothEnabled,
+    this.wifiEnabled = false,
+    this.locationEnabled = false,
     this.sdkInt = 0,
   });
 
   final bool wifiDirectAvailable;
+  final bool wifiEnabled;
   final bool bluetoothAvailable;
   final bool bluetoothEnabled;
+  final bool locationEnabled;
   final int sdkInt;
 
   static const unknown = DeviceCapabilities(
@@ -69,14 +73,26 @@ class NativeTransportChannel implements LocalTransport {
       if (raw == null) return DeviceCapabilities.unknown;
       return DeviceCapabilities(
         wifiDirectAvailable: raw['wifiDirectAvailable'] == true,
+        wifiEnabled: raw['wifiEnabled'] == true,
         bluetoothAvailable: raw['bluetoothAvailable'] == true,
         bluetoothEnabled: raw['bluetoothEnabled'] == true,
+        locationEnabled: raw['locationEnabled'] == true,
         sdkInt: (raw['sdkInt'] as num?)?.toInt() ?? 0,
       );
     } on MissingPluginException {
       return DeviceCapabilities.unknown;
     } on PlatformException {
       return DeviceCapabilities.unknown;
+    }
+  }
+
+  static Future<bool> requestAllPermissions() async {
+    try {
+      return await _channel.invokeMethod<bool>('requestAllPermissions') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 
@@ -90,6 +106,38 @@ class NativeTransportChannel implements LocalTransport {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  static Future<void> ensureBluetoothEnabled({bool discoverable = false}) async {
+    try {
+      await _channel.invokeMethod('ensureBluetoothEnabled', {
+        'discoverable': discoverable,
+      });
+    } on MissingPluginException {
+      // Ignored in tests.
+    } on PlatformException {
+      // Ignored if OS blocks prompt.
+    }
+  }
+
+  static Future<void> openWifiPanel() async {
+    try {
+      await _channel.invokeMethod('openWifiPanel');
+    } on MissingPluginException {
+      // Ignored in tests.
+    } on PlatformException {
+      // Ignored.
+    }
+  }
+
+  static Future<void> openLocationSettings() async {
+    try {
+      await _channel.invokeMethod('openLocationSettings');
+    } on MissingPluginException {
+      // Ignored in tests.
+    } on PlatformException {
+      // Ignored.
     }
   }
 

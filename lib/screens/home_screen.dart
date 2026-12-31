@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../game/game_engine.dart';
 import '../models/game_config.dart';
 import '../models/player.dart';
+import '../network/native_transport_channel.dart';
 import '../network/room_invite.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
@@ -19,8 +22,28 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  String _playerName = 'Agent Fox';
-  String _avatar = '🦊';
+  late String _playerName;
+  late String _avatar;
+
+  @override
+  void initState() {
+    super.initState();
+    final identity = GameEngine.randomPlayerIdentity();
+    _playerName = identity.name;
+    _avatar = identity.avatar;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_requestStartupPermissions());
+    });
+  }
+
+  Future<void> _requestStartupPermissions() async {
+    await NativeTransportChannel.requestAllPermissions();
+    final caps = await NativeTransportChannel.queryCapabilities();
+    if (!caps.bluetoothEnabled && caps.bluetoothAvailable) {
+      await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
+    }
+  }
 
   void _editProfile() {
     final controller = TextEditingController(text: _playerName);
@@ -45,15 +68,35 @@ class _HomeScreenState extends State<HomeScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'YOUR PLAYER BADGE',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Flexible(
+                    child: Text(
+                      'YOUR PLAYER BADGE',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: 'Randomize name & icon',
+                    onPressed: () {
+                      final next = GameEngine.randomPlayerIdentity();
+                      setModalState(() {
+                        controller.text = next.name;
+                        pickedAvatar = next.avatar;
+                      });
+                    },
+                    icon: const Icon(Icons.casino_rounded, color: CartoonTheme.purple),
+                  ),
+                ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               TextField(
                 controller: controller,
-                maxLength: 18,
+                maxLength: 20,
                 decoration: const InputDecoration(
                   labelText: 'Display name',
                   counterText: '',
@@ -162,28 +205,35 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                  GestureDetector(
-                    onTap: _editProfile,
-                    child: CartoonCard(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      borderRadius: 999,
-                      shadowOffset: 3,
-                      color: CartoonTheme.surface,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(_avatar, style: const TextStyle(fontSize: 20)),
-                          const SizedBox(width: 8),
-                          Text(
-                            _playerName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w900,
-                              color: CartoonTheme.ink,
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: GestureDetector(
+                      onTap: _editProfile,
+                      child: CartoonCard(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        borderRadius: 999,
+                        shadowOffset: 3,
+                        color: CartoonTheme.surface,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(_avatar, style: const TextStyle(fontSize: 20)),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _playerName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  color: CartoonTheme.ink,
+                                ),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.edit_rounded, size: 15, color: CartoonTheme.mutedInk),
-                        ],
+                            const SizedBox(width: 4),
+                            const Icon(Icons.edit_rounded, size: 15, color: CartoonTheme.mutedInk),
+                          ],
+                        ),
                       ),
                     ),
                   ),

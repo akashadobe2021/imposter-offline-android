@@ -82,4 +82,13 @@ void main() {
       expect(imposter.category, cat);
     }
   });
+
+  test('randomPlayerIdentity produces diverse player names and avatars', () {
+    final ids = List.generate(
+      12,
+      (i) => GameEngine.randomPlayerIdentity(random: Random(100 + i)),
+    );
+    expect(ids.map((e) => e.name).toSet().length, greaterThan(6));
+    expect(ids.map((e) => e.avatar).toSet().length, greaterThan(4));
+  });
 }

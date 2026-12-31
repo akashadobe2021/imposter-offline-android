@@ -64,6 +64,10 @@ class SessionController extends ChangeNotifier {
   String? _lastError;
   String? _reconnectToken;
   int _rejectedSecurityEvents = 0;
+  bool _welcomed = false;
+  bool _awaitingHello = false;
+  String? _activeHostPeerId;
+  String _connectionStatus = 'Initializing...';
 
   // Host-only authoritative secrets (never serialized to broadcast)
   final Map<String, RoleCard> _hostRoles = {};
@@ -86,24 +90,35 @@ class SessionController extends ChangeNotifier {
   String? get lastError => _lastError;
   String? get reconnectToken => _reconnectToken;
   int get rejectedSecurityEvents => _rejectedSecurityEvents;
+  bool get isConnectedToHost => isHost || _welcomed;
+  String get connectionStatus => _connectionStatus;
 
   /// Exposed strictly for host-local pass-and-play fallback or unit tests.
   @visibleForTesting
   Map<String, RoleCard> get debugHostRoles => Map.unmodifiable(_hostRoles);
 
   Future<void> startHosting() async {
+    _connectionStatus = 'Starting host lobby...';
+    notifyListeners();
     await transport.host(roomCode: roomCode, hostName: localPlayer.name);
+    _connectionStatus = 'Hosting room $roomCode — waiting for players';
     notifyListeners();
   }
 
   Future<void> joinHost(String hostPeerId) async {
+    _activeHostPeerId = hostPeerId;
+    _awaitingHello = true;
+    _welcomed = false;
+    _connectionStatus = 'Connecting to host...';
+    notifyListeners();
     await transport.connect(hostPeerId);
-    final hello = {
+    // Queue/send hello right away; LoopbackTransport handles it immediately,
+    // and native Wi-Fi Direct / BT transports buffer it until socket connects.
+    await _sendSignedTo(hostPeerId, {
       'type': MessageType.hello,
       'player': localPlayer.toJson(),
       'roomCode': roomCode,
-    };
-    await _sendSignedTo(hostPeerId, hello);
+    });
   }
 
   Future<void> reconnectToHost(String hostPeerId) async {
@@ -111,6 +126,10 @@ class SessionController extends ChangeNotifier {
     if (token == null || token.isEmpty) {
       return joinHost(hostPeerId);
     }
+    _activeHostPeerId = hostPeerId;
+    _awaitingHello = false;
+    _connectionStatus = 'Reconnecting to host...';
+    notifyListeners();
     await transport.connect(hostPeerId);
     await _sendSignedTo(hostPeerId, {
       'type': MessageType.reconnect,
@@ -302,17 +321,59 @@ class SessionController extends ChangeNotifier {
   }
 
   void _onConnectionEvent(TransportStateEvent event) {
-    if (!isHost) return;
-    if (event.state == 'peer_disconnected' && event.peerId != null) {
-      final playerId = _peerToPlayerId[event.peerId!];
-      if (playerId != null) {
-        final idx = _players.indexWhere((p) => p.id == playerId);
-        if (idx != -1) {
-          _players[idx].connected = false;
-          unawaited(_broadcastLobbyState());
-          notifyListeners();
+    if (isHost) {
+      if (event.state == 'peer_connected') {
+        _connectionStatus = 'Player device connected — syncing...';
+        notifyListeners();
+      } else if (event.state == 'peer_disconnected' && event.peerId != null) {
+        final playerId = _peerToPlayerId[event.peerId!];
+        if (playerId != null) {
+          final idx = _players.indexWhere((p) => p.id == playerId);
+          if (idx != -1) {
+            _players[idx].connected = false;
+            unawaited(_broadcastLobbyState());
+            notifyListeners();
+          }
         }
+      } else if (event.state == 'hosting' || event.state == 'server_ready') {
+        _connectionStatus = event.detail.isNotEmpty
+            ? event.detail
+            : 'Hosting room $roomCode — waiting for players';
+        notifyListeners();
+      } else if (event.state == 'error') {
+        _lastError = event.detail;
+        _connectionStatus = event.detail.isNotEmpty ? event.detail : 'Connection error';
+        notifyListeners();
       }
+      return;
+    }
+
+    // Client-side connection lifecycle
+    if (event.state == 'connecting') {
+      _connectionStatus = event.detail.isNotEmpty ? event.detail : 'Connecting to host...';
+      notifyListeners();
+    } else if (event.state == 'connected') {
+      if (event.peerId != null && event.peerId!.isNotEmpty) {
+        _activeHostPeerId = event.peerId;
+      }
+      _connectionStatus = 'Connected — joining lobby...';
+      if (_awaitingHello && !_welcomed) {
+        final target = _activeHostPeerId ?? 'host';
+        unawaited(_sendSignedTo(target, {
+          'type': MessageType.hello,
+          'player': localPlayer.toJson(),
+          'roomCode': roomCode,
+        }));
+      }
+      notifyListeners();
+    } else if (event.state == 'disconnected') {
+      _welcomed = false;
+      _connectionStatus = 'Disconnected from host';
+      notifyListeners();
+    } else if (event.state == 'error') {
+      _lastError = event.detail;
+      _connectionStatus = event.detail.isNotEmpty ? event.detail : 'Could not connect to host';
+      notifyListeners();
     }
   }
 
@@ -469,6 +530,9 @@ class SessionController extends ChangeNotifier {
 
       case MessageType.welcome:
         if (isHost) return;
+        _welcomed = true;
+        _awaitingHello = false;
+        _connectionStatus = 'Joined room $roomCode!';
         _reconnectToken = msg['reconnectToken'] as String?;
         config = GameConfig.fromJson(msg['config'] as Map<String, dynamic>);
         _replacePlayers(msg['players'] as List<dynamic>);

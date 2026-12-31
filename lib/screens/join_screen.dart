@@ -55,6 +55,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
       detectionSpeed: DetectionSpeed.noDuplicates,
     );
     unawaited(_initCamera());
+    unawaited(_refreshCaps());
   }
 
   @override
@@ -138,11 +139,35 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
     );
   }
 
+  DeviceCapabilities _caps = DeviceCapabilities.unknown;
+
+  Future<void> _refreshCaps() async {
+    final caps = await NativeTransportChannel.queryCapabilities();
+    if (mounted) setState(() => _caps = caps);
+  }
+
   Future<void> _startDiscovery({TransportKind preferred = TransportKind.wifiDirect}) async {
     setState(() {
       _isDiscovering = true;
-      _statusMessage = 'Requesting nearby permissions & scanning...';
+      _statusMessage = 'Requesting nearby permissions & checking radios...';
     });
+
+    await NativeTransportChannel.requestAllPermissions();
+    final caps = await NativeTransportChannel.queryCapabilities();
+    if (mounted) setState(() => _caps = caps);
+
+    if (preferred == TransportKind.wifiDirect && !caps.wifiEnabled && caps.wifiDirectAvailable) {
+      setState(() => _statusMessage = 'Turn on Wi-Fi to find nearby hosts...');
+      await NativeTransportChannel.openWifiPanel();
+    } else if (preferred == TransportKind.bluetooth && !caps.bluetoothEnabled && caps.bluetoothAvailable) {
+      setState(() => _statusMessage = 'Turn on Bluetooth to find nearby hosts...');
+      await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
+    }
+
+    if (caps.sdkInt > 0 && caps.sdkInt <= 32 && !caps.locationEnabled) {
+      setState(() => _statusMessage = 'Turn on Location for nearby device scanning...');
+      await NativeTransportChannel.openLocationSettings();
+    }
 
     await _peersSub?.cancel();
     await _transport?.dispose();
@@ -161,8 +186,8 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
         _activeTransport = chosen;
         _isDiscovering = false;
         _statusMessage = chosen == TransportKind.wifiDirect
-            ? 'Scanning via Wi-Fi Direct...'
-            : 'Wi-Fi Direct unavailable — scanning via Bluetooth...';
+            ? 'Scanning via Wi-Fi Direct... (host must open Lobby)'
+            : 'Scanning via Bluetooth... (host must open Lobby)';
       });
     } catch (e) {
       if (!mounted) return;
@@ -453,6 +478,61 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                   color: CartoonTheme.sky,
                   textColor: CartoonTheme.ink,
                   onTap: _isDiscovering ? null : () => _startDiscovery(),
+                ),
+                const SizedBox(height: 10),
+                GameButton(
+                  label: 'SCAN VIA BLUETOOTH',
+                  icon: Icons.bluetooth_searching_rounded,
+                  color: CartoonTheme.purpleSoft,
+                  textColor: CartoonTheme.ink,
+                  height: 48,
+                  onTap: _isDiscovering
+                      ? null
+                      : () => _startDiscovery(preferred: TransportKind.bluetooth),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    GestureDetector(
+                      onTap: () async {
+                        await NativeTransportChannel.openWifiPanel();
+                        await Future<void>.delayed(const Duration(seconds: 1));
+                        unawaited(_refreshCaps());
+                      },
+                      child: BadgePill(
+                        label: _caps.wifiEnabled ? 'WI-FI ON' : 'TAP: WI-FI',
+                        color: _caps.wifiEnabled ? CartoonTheme.mintSoft : CartoonTheme.yellowSoft,
+                        icon: Icons.wifi_rounded,
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () async {
+                        await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
+                        await Future<void>.delayed(const Duration(seconds: 1));
+                        unawaited(_refreshCaps());
+                      },
+                      child: BadgePill(
+                        label: _caps.bluetoothEnabled ? 'BT ON' : 'TAP: BLUETOOTH',
+                        color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
+                        icon: Icons.bluetooth_rounded,
+                      ),
+                    ),
+                    if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
+                      GestureDetector(
+                        onTap: () async {
+                          await NativeTransportChannel.openLocationSettings();
+                          await Future<void>.delayed(const Duration(seconds: 1));
+                          unawaited(_refreshCaps());
+                        },
+                        child: const BadgePill(
+                          label: 'TAP: LOCATION',
+                          color: CartoonTheme.orangeSoft,
+                          icon: Icons.location_on_rounded,
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),

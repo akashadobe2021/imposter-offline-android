@@ -80,16 +80,29 @@ class _LobbyScreenState extends State<LobbyScreen> {
     session.addListener(_onSessionChanged);
 
     try {
-      await NativeTransportChannel.requestPermissions(preferred);
+      await NativeTransportChannel.requestAllPermissions();
+      final caps = await NativeTransportChannel.queryCapabilities();
+      if (preferred == TransportKind.bluetooth) {
+        await NativeTransportChannel.ensureBluetoothEnabled(discoverable: widget.isHost);
+      } else if (!caps.wifiEnabled && caps.wifiDirectAvailable) {
+        if (mounted) setState(() => _statusNote = 'Please turn on Wi-Fi to connect nearby...');
+        await NativeTransportChannel.openWifiPanel();
+      }
+      if (caps.sdkInt > 0 && caps.sdkInt <= 32 && !caps.locationEnabled) {
+        await NativeTransportChannel.openLocationSettings();
+      }
+
       if (widget.isHost) {
         await session.startHosting();
-        if (mounted) setState(() => _statusNote = 'Hosting on ${preferred == TransportKind.bluetooth ? 'Bluetooth' : 'Wi-Fi Direct'}');
+        if (mounted) {
+          setState(() => _statusNote = session.connectionStatus);
+        }
       } else if (widget.hostPeerId != null) {
+        if (mounted) setState(() => _statusNote = 'Connecting to host...');
         await session.joinHost(widget.hostPeerId!);
-        if (mounted) setState(() => _statusNote = 'Connected to host');
       }
     } catch (e) {
-      if (mounted) setState(() => _statusNote = 'Transport notice: $e');
+      if (mounted) setState(() => _statusNote = 'Connection error: $e');
     }
   }
 
@@ -113,7 +126,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
         _navigatedToGame = false;
       });
     }
-    setState(() {});
+    setState(() {
+      _statusNote = session.connectionStatus;
+    });
   }
 
   @override

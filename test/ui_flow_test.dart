@@ -26,12 +26,15 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(find.bySemanticsLabel('Imposter detective mascot icon'), findsOneWidget);
     expect(find.text('IMPOSTER'), findsOneWidget);
-    expect(find.text('Agent Fox'), findsOneWidget);
 
-    // Open profile badge editor bottom sheet
-    await tester.tap(find.text('Agent Fox'));
+    // Open profile badge editor bottom sheet via edit icon
+    await tester.tap(find.byIcon(Icons.edit_rounded));
     await tester.pumpAndSettle();
     expect(find.text('YOUR PLAYER BADGE'), findsOneWidget);
+    expect(find.byIcon(Icons.casino_rounded), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.casino_rounded));
+    await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'Detective Raj');
     await tester.tap(find.text('🐼'));
@@ -209,7 +212,7 @@ void main() {
     await tester.scrollUntilVisible(find.text('ABOUT THE DEVELOPER'), 300);
     await tester.pumpAndSettle();
     expect(find.text('Akash Jangra'), findsOneWidget);
-    expect(find.text('VERSION 1.0.5'), findsOneWidget);
+    expect(find.text('VERSION 1.0.6'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

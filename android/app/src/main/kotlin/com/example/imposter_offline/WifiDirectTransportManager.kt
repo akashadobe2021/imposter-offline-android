@@ -5,10 +5,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
 import android.os.Build
 import android.os.Looper
 import java.io.BufferedInputStream
@@ -17,22 +20,33 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 
 /**
  * Native Android Wi-Fi Direct (P2P) transport manager.
  *
- * Host mode creates a P2P group and runs a TCP ServerSocket accepting up to
- * 20 concurrent players. Client mode discovers peers, joins the host group,
- * and opens a TCP socket to the group owner. Messages are passed as raw framed
- * bytes matching Dart's FrameCodec/FrameDecoder (4-byte big-endian length prefix).
+ * Host mode advertises a DNS-SD local service containing the room code and
+ * host name, creates a P2P group, and listens on a multi-client TCP
+ * ServerSocket. Client mode runs both peer discovery and DNS-SD service
+ * discovery so Imposter Party hosts stand out clearly, retries TCP connect
+ * while the Group Owner interface stabilizes, and queues any early outgoing
+ * frames until the TCP socket is live.
  */
 class WifiDirectTransportManager(
     private val context: Context,
     private val emitEvent: (Map<String, Any?>) -> Unit,
 ) {
+    companion object {
+        private const val SERVICE_INSTANCE = "ImposterParty"
+        private const val SERVICE_REG_TYPE = "_imposter._tcp"
+    }
+
     private val manager: WifiP2pManager? =
         context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+    private val wifiManager: WifiManager? =
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
     private var channel: WifiP2pManager.Channel? = null
     private var receiverRegistered = false
     private val executor = Executors.newCachedThreadPool()
@@ -40,9 +54,14 @@ class WifiDirectTransportManager(
     private var isHost = false
     private var port = 45678
     private var serverSocket: ServerSocket? = null
+    @Volatile
     private var clientSocket: Socket? = null
     private val hostPeerSockets = ConcurrentHashMap<String, Socket>()
     private val discoveredDevices = ConcurrentHashMap<String, WifiP2pDevice>()
+    private val serviceLabels = ConcurrentHashMap<String, String>()
+    private val pendingClientBytes = ConcurrentLinkedQueue<ByteArray>()
+    private var activeServiceInfo: WifiP2pDnsSdServiceInfo? = null
+    private var activeServiceRequest: WifiP2pDnsSdServiceRequest? = null
 
     private val receiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -59,22 +78,10 @@ class WifiDirectTransportManager(
                     val ch = channel ?: return
                     mgr.requestPeers(ch) { peerList ->
                         discoveredDevices.clear()
-                        val list = peerList.deviceList.map { device ->
+                        peerList.deviceList.forEach { device ->
                             discoveredDevices[device.deviceAddress] = device
-                            mapOf(
-                                "id" to device.deviceAddress,
-                                "name" to (device.deviceName ?: device.deviceAddress),
-                                "transport" to "wifi_direct",
-                                "connected" to (device.status == WifiP2pDevice.CONNECTED),
-                            )
                         }
-                        emitEvent(
-                            mapOf(
-                                "type" to "peers",
-                                "transport" to "wifi_direct",
-                                "peers" to list,
-                            )
-                        )
+                        emitPeerList()
                     }
                 }
 
@@ -88,7 +95,7 @@ class WifiDirectTransportManager(
                         } else {
                             val hostAddress = info.groupOwnerAddress?.hostAddress
                             if (!hostAddress.isNullOrBlank()) {
-                                connectClientSocket(hostAddress, info.groupOwnerAddress?.hostName ?: "host")
+                                connectClientSocketWithRetry(hostAddress, "host")
                             }
                         }
                     }
@@ -99,6 +106,8 @@ class WifiDirectTransportManager(
 
     fun isSupported(): Boolean =
         manager != null && context.packageManager.hasSystemFeature("android.hardware.wifi.direct")
+
+    fun isWifiEnabled(): Boolean = wifiManager?.isWifiEnabled == true
 
     private fun ensureInitialized(): Boolean {
         val mgr = manager ?: return false
@@ -123,26 +132,96 @@ class WifiDirectTransportManager(
     }
 
     @SuppressLint("MissingPermission")
-    fun host(targetPort: Int, onResult: (Boolean, String?) -> Unit) {
+    fun host(
+        targetPort: Int,
+        roomCode: String,
+        hostName: String,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
         if (!ensureInitialized()) {
             onResult(false, "Wi-Fi Direct is not supported on this device.")
             return
         }
+        if (!isWifiEnabled()) {
+            onResult(false, "Wi-Fi is turned off. Turn on Wi-Fi to host nearby.")
+            return
+        }
         port = targetPort
         isHost = true
+        pendingClientBytes.clear()
         startHostSocketServer()
 
         val mgr = manager!!
         val ch = channel!!
+
+        // Clear stale group/services first so repeated hosting always works cleanly.
+        mgr.clearLocalServices(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                registerHostServiceAndGroup(mgr, ch, roomCode, hostName, onResult)
+            }
+
+            override fun onFailure(reason: Int) {
+                registerHostServiceAndGroup(mgr, ch, roomCode, hostName, onResult)
+            }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerHostServiceAndGroup(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        roomCode: String,
+        hostName: String,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
+        val record = mapOf(
+            "app" to "imposter-party",
+            "room" to roomCode,
+            "host" to hostName.take(24),
+            "port" to port.toString(),
+        )
+        val serviceInfo = WifiP2pDnsSdServiceInfo.newInstance(
+            SERVICE_INSTANCE,
+            SERVICE_REG_TYPE,
+            record,
+        )
+        activeServiceInfo = serviceInfo
+        mgr.addLocalService(ch, serviceInfo, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                emitState("service_advertised", "Advertising room $roomCode")
+            }
+
+            override fun onFailure(reason: Int) {
+                emitState("service_warning", "Local service code=$reason")
+            }
+        })
+
+        mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                createHostGroup(mgr, ch, onResult)
+            }
+
+            override fun onFailure(reason: Int) {
+                createHostGroup(mgr, ch, onResult)
+            }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createHostGroup(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
         mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                emitState("hosting", "Wi-Fi Direct group created on port $port")
+                emitState("hosting", "Wi-Fi Direct group ready on port $port")
                 onResult(true, null)
             }
 
             override fun onFailure(reason: Int) {
                 emitState("hosting_warning", "Group creation code=$reason (TCP server still listening)")
-                onResult(false, "Wi-Fi Direct createGroup failed (code=$reason)")
+                onResult(true, null)
             }
         })
     }
@@ -153,17 +232,68 @@ class WifiDirectTransportManager(
             onResult(false, "Wi-Fi Direct is not supported on this device.")
             return
         }
+        if (!isWifiEnabled()) {
+            onResult(false, "Wi-Fi is turned off. Turn on Wi-Fi to scan nearby hosts.")
+            return
+        }
         isHost = false
+        serviceLabels.clear()
         val mgr = manager!!
         val ch = channel!!
+
+        mgr.setDnsSdResponseListeners(
+            ch,
+            { instanceName, _, srcDevice ->
+                if (instanceName.contains("Imposter", ignoreCase = true)) {
+                    discoveredDevices[srcDevice.deviceAddress] = srcDevice
+                    emitPeerList()
+                }
+            },
+            { _, record, srcDevice ->
+                if (record["app"] == "imposter-party") {
+                    val room = record["room"].orEmpty()
+                    val host = record["host"].orEmpty()
+                    val label = if (room.isNotEmpty() && host.isNotEmpty()) {
+                        "Imposter: $host ($room)"
+                    } else if (room.isNotEmpty()) {
+                        "Imposter Room $room"
+                    } else {
+                        "Imposter Party Host"
+                    }
+                    serviceLabels[srcDevice.deviceAddress] = label
+                    discoveredDevices[srcDevice.deviceAddress] = srcDevice
+                    emitPeerList()
+                }
+            },
+        )
+
+        val request = WifiP2pDnsSdServiceRequest.newInstance()
+        activeServiceRequest = request
+        mgr.clearServiceRequests(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                mgr.addServiceRequest(ch, request, null)
+                mgr.discoverServices(ch, null)
+            }
+
+            override fun onFailure(reason: Int) {
+                mgr.addServiceRequest(ch, request, null)
+                mgr.discoverServices(ch, null)
+            }
+        })
+
         mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                emitState("discovering", "Scanning Wi-Fi Direct peers")
+                emitState("discovering", "Scanning Wi-Fi Direct hosts...")
                 onResult(true, null)
             }
 
             override fun onFailure(reason: Int) {
-                onResult(false, "Wi-Fi Direct discovery failed (code=$reason)")
+                val hint = when (reason) {
+                    WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct not supported"
+                    WifiP2pManager.BUSY -> "Wi-Fi radio busy, retrying shortly"
+                    else -> "Wi-Fi Direct error code=$reason (ensure Wi-Fi & Location are ON)"
+                }
+                onResult(false, hint)
             }
         })
     }
@@ -174,24 +304,56 @@ class WifiDirectTransportManager(
             onResult(false, "Wi-Fi Direct is not initialized.")
             return
         }
-        val config = WifiP2pConfig().apply {
-            deviceAddress = peerId
-        }
-        manager!!.connect(channel!!, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                emitState("connecting", "Connecting to $peerId", peerId)
-                onResult(true, null)
-            }
+        isHost = false
+        pendingClientBytes.clear()
 
-            override fun onFailure(reason: Int) {
-                onResult(false, "Wi-Fi Direct connect failed (code=$reason)")
+        // If already connected in a P2P group, check connection info right away.
+        manager!!.requestConnectionInfo(channel!!) { info: WifiP2pInfo? ->
+            if (info != null && info.groupFormed && !info.isGroupOwner) {
+                val hostIp = info.groupOwnerAddress?.hostAddress
+                if (!hostIp.isNullOrBlank()) {
+                    connectClientSocketWithRetry(hostIp, peerId)
+                    onResult(true, null)
+                    return@requestConnectionInfo
+                }
             }
-        })
+            val config = WifiP2pConfig().apply {
+                deviceAddress = peerId
+                groupOwnerIntent = 0 // Prefer the host phone remaining Group Owner
+            }
+            manager.connect(channel!!, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    emitState("connecting", "Connecting via Wi-Fi Direct...", peerId)
+                    onResult(true, null)
+                }
+
+                override fun onFailure(reason: Int) {
+                    onResult(false, "Wi-Fi Direct connect failed (code=$reason)")
+                }
+            })
+        }
     }
 
     fun sendTo(peerId: String, bytes: ByteArray) {
         executor.execute {
-            val socket = if (isHost) hostPeerSockets[peerId] else clientSocket
+            if (!isHost) {
+                val socket = clientSocket
+                if (socket == null || socket.isClosed || !socket.isConnected) {
+                    // Queue outgoing frames until the TCP socket finishes connecting.
+                    pendingClientBytes.add(bytes)
+                    return@execute
+                }
+                try {
+                    val out = BufferedOutputStream(socket.getOutputStream())
+                    out.write(bytes)
+                    out.flush()
+                } catch (_: Exception) {
+                    handleSocketClosed(peerId)
+                }
+                return@execute
+            }
+
+            val socket = hostPeerSockets[peerId]
             if (socket == null || socket.isClosed) return@execute
             try {
                 val out = BufferedOutputStream(socket.getOutputStream())
@@ -206,7 +368,11 @@ class WifiDirectTransportManager(
     fun broadcast(bytes: ByteArray) {
         executor.execute {
             if (!isHost) {
-                val socket = clientSocket ?: return@execute
+                val socket = clientSocket
+                if (socket == null || socket.isClosed || !socket.isConnected) {
+                    pendingClientBytes.add(bytes)
+                    return@execute
+                }
                 try {
                     val out = BufferedOutputStream(socket.getOutputStream())
                     out.write(bytes)
@@ -234,13 +400,15 @@ class WifiDirectTransportManager(
         executor.execute {
             try {
                 val server = ServerSocket(port)
+                server.reuseAddress = true
                 serverSocket = server
-                emitState("server_ready", "TCP host socket listening on port $port")
+                emitState("server_ready", "Host socket listening on port $port")
                 while (!server.isClosed) {
                     val socket = server.accept()
+                    runCatching { socket.tcpNoDelay = true }
                     val peerId = socket.inetAddress.hostAddress ?: "peer-${socket.port}"
                     hostPeerSockets[peerId] = socket
-                    emitState("peer_connected", "Peer joined via Wi-Fi Direct", peerId)
+                    emitState("peer_connected", "Player joined via Wi-Fi Direct", peerId)
                     readLoop(peerId, socket)
                 }
             } catch (e: Exception) {
@@ -251,18 +419,42 @@ class WifiDirectTransportManager(
         }
     }
 
-    private fun connectClientSocket(hostIp: String, peerId: String) {
+    private fun connectClientSocketWithRetry(hostIp: String, peerId: String) {
         executor.execute {
-            try {
-                clientSocket?.close()
-                val socket = Socket()
-                socket.connect(InetSocketAddress(hostIp, port), 5000)
-                clientSocket = socket
-                emitState("connected", "Connected to host $hostIp:$port", peerId)
-                readLoop(peerId, socket)
-            } catch (e: Exception) {
-                emitState("error", e.message ?: "TCP connect failed", peerId)
+            if (clientSocket != null && clientSocket?.isClosed == false && clientSocket?.isConnected == true) {
+                return@execute
             }
+            var lastError: Exception? = null
+            for (attempt in 1..8) {
+                try {
+                    val socket = Socket()
+                    socket.connect(InetSocketAddress(hostIp, port), 3000)
+                    runCatching { socket.tcpNoDelay = true }
+                    clientSocket = socket
+                    flushPendingClientBytes(socket)
+                    emitState("connected", "Connected to host $hostIp:$port", peerId)
+                    readLoop(peerId, socket)
+                    return@execute
+                } catch (e: Exception) {
+                    lastError = e
+                    emitState("connecting", "Connecting to host (attempt $attempt/8)...", peerId)
+                    runCatching { Thread.sleep(500) }
+                }
+            }
+            emitState("error", lastError?.message ?: "Could not reach host TCP socket", peerId)
+        }
+    }
+
+    private fun flushPendingClientBytes(socket: Socket) {
+        try {
+            val out = BufferedOutputStream(socket.getOutputStream())
+            while (true) {
+                val next = pendingClientBytes.poll() ?: break
+                out.write(next)
+            }
+            out.flush()
+        } catch (_: Exception) {
+            // Read loop handles disconnect cleanup.
         }
     }
 
@@ -304,16 +496,50 @@ class WifiDirectTransportManager(
     }
 
     @SuppressLint("MissingPermission")
+    private fun emitPeerList() {
+        val list = discoveredDevices.values.map { device ->
+            val friendlyName = serviceLabels[device.deviceAddress]
+                ?: device.deviceName?.takeIf { it.isNotBlank() }
+                ?: device.deviceAddress
+            mapOf(
+                "id" to device.deviceAddress,
+                "name" to friendlyName,
+                "transport" to "wifi_direct",
+                "connected" to (device.status == WifiP2pDevice.CONNECTED),
+            )
+        }.sortedByDescending { (it["name"] as String).startsWith("Imposter") }
+
+        emitEvent(
+            mapOf(
+                "type" to "peers",
+                "transport" to "wifi_direct",
+                "peers" to list,
+            )
+        )
+    }
+
+    @SuppressLint("MissingPermission")
     fun stop() {
         try {
+            pendingClientBytes.clear()
             serverSocket?.close()
             serverSocket = null
             clientSocket?.close()
             clientSocket = null
             hostPeerSockets.values.forEach { runCatching { it.close() } }
             hostPeerSockets.clear()
-            if (isHost && manager != null && channel != null) {
-                manager.removeGroup(channel!!, null)
+            if (manager != null && channel != null) {
+                if (activeServiceInfo != null) {
+                    runCatching { manager.removeLocalService(channel!!, activeServiceInfo!!, null) }
+                    activeServiceInfo = null
+                }
+                if (activeServiceRequest != null) {
+                    runCatching { manager.removeServiceRequest(channel!!, activeServiceRequest!!, null) }
+                    activeServiceRequest = null
+                }
+                if (isHost) {
+                    runCatching { manager.removeGroup(channel!!, null) }
+                }
             }
             if (receiverRegistered) {
                 runCatching { context.unregisterReceiver(receiver) }

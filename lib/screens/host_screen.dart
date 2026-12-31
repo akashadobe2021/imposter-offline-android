@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../game/game_engine.dart';
@@ -287,18 +289,49 @@ class _HostScreenState extends State<HostScreen> {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    BadgePill(
-                      label: _caps.wifiDirectAvailable ? 'WI-FI DIRECT READY' : 'WI-FI DIRECT N/A',
-                      color: _caps.wifiDirectAvailable ? CartoonTheme.mintSoft : CartoonTheme.coralSoft,
-                      icon: Icons.wifi_tethering_rounded,
+                    GestureDetector(
+                      onTap: () async {
+                        await NativeTransportChannel.openWifiPanel();
+                        await Future<void>.delayed(const Duration(seconds: 1));
+                        unawaited(_loadCapabilities());
+                      },
+                      child: BadgePill(
+                        label: _caps.wifiEnabled
+                            ? 'WI-FI ON'
+                            : (_caps.wifiDirectAvailable ? 'TAP: TURN ON WI-FI' : 'WI-FI DIRECT N/A'),
+                        color: _caps.wifiEnabled
+                            ? CartoonTheme.mintSoft
+                            : (_caps.wifiDirectAvailable ? CartoonTheme.yellowSoft : CartoonTheme.coralSoft),
+                        icon: Icons.wifi_tethering_rounded,
+                      ),
                     ),
-                    BadgePill(
-                      label: _caps.bluetoothEnabled
-                          ? 'BT READY'
-                          : (_caps.bluetoothAvailable ? 'BT OFF' : 'BT N/A'),
-                      color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
-                      icon: Icons.bluetooth_rounded,
+                    GestureDetector(
+                      onTap: () async {
+                        await NativeTransportChannel.ensureBluetoothEnabled(discoverable: true);
+                        await Future<void>.delayed(const Duration(seconds: 1));
+                        unawaited(_loadCapabilities());
+                      },
+                      child: BadgePill(
+                        label: _caps.bluetoothEnabled
+                            ? 'BT ON'
+                            : (_caps.bluetoothAvailable ? 'TAP: TURN ON BT' : 'BT N/A'),
+                        color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
+                        icon: Icons.bluetooth_rounded,
+                      ),
                     ),
+                    if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
+                      GestureDetector(
+                        onTap: () async {
+                          await NativeTransportChannel.openLocationSettings();
+                          await Future<void>.delayed(const Duration(seconds: 1));
+                          unawaited(_loadCapabilities());
+                        },
+                        child: const BadgePill(
+                          label: 'TAP: TURN ON LOCATION',
+                          color: CartoonTheme.orangeSoft,
+                          icon: Icons.location_on_rounded,
+                        ),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 6),
