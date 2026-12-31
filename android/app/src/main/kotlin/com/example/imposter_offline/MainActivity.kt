@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.imposter_offline.identity.DeviceIdentityChannel
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -40,6 +41,7 @@ class MainActivity : FlutterActivity() {
 
     private lateinit var wifiDirect: WifiDirectTransportManager
     private lateinit var bluetooth: BluetoothTransportManager
+    private var deviceIdentityChannel: DeviceIdentityChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,6 +73,7 @@ class MainActivity : FlutterActivity() {
 
         wifiDirect = WifiDirectTransportManager(applicationContext, emit)
         bluetooth = BluetoothTransportManager(applicationContext, emit)
+        deviceIdentityChannel = DeviceIdentityChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
             .setStreamHandler(object : EventChannel.StreamHandler {
@@ -466,6 +469,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         wifiDirect.stop()
         bluetooth.stop()
+        deviceIdentityChannel?.dispose()
         super.onDestroy()
     }
 }

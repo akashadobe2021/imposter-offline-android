@@ -1,0 +1,14 @@
+{
+  "name": "imposter-party-device-analytics",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Accountless unique Android device identification and privacy-friendly analytics API for Imposter Party.",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

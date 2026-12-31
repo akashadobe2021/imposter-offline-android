@@ -38,6 +38,9 @@ jobs:
       - name: Run unit, security, multiplayer & UI tests
         run: flutter test --reporter expanded
 
+      - name: Run backend identity & analytics tests
+        run: node --test backend/test/*.test.mjs
+
       - name: Cache debug keystore for consistent test updates
         id: cache-debug-key
         uses: actions/cache@v4
@@ -75,7 +78,7 @@ jobs:
       - name: Build release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.7.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.8.apk
 
       - name: Clean up temporary keystore files
         if: always()
@@ -84,20 +87,20 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImposterParty-v1.0.7-apk
-          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.7.apk
+          name: ImposterParty-v1.0.8-apk
+          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.8.apk
           retention-days: 30
 
-      - name: Attach APK to GitHub Release v1.0.7
+      - name: Attach APK to GitHub Release v1.0.8
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.7 >/dev/null 2>&1; then
-            gh release upload v1.0.7 build/app/outputs/flutter-apk/ImposterParty-v1.0.7.apk --clobber
+          if gh release view v1.0.8 >/dev/null 2>&1; then
+            gh release upload v1.0.8 build/app/outputs/flutter-apk/ImposterParty-v1.0.8.apk --clobber
           else
-            gh release create v1.0.7 build/app/outputs/flutter-apk/ImposterParty-v1.0.7.apk \
-              --title "Imposter Party v1.0.7" \
-              --notes "QR auto-connect & dual-stack hosting: embedded live QR code in host lobby with Wi-Fi Direct group credentials (SSID/PSK/IP) for Android 10+ one-tap auto-join (socket bound to the Wi-Fi Direct network so 5G stays out of the way), dual-stack Auto hosting (Wi-Fi Direct + Bluetooth), auto-match fallback for Bluetooth/DNS-SD, hidden unrelated printers by default, unwrapped status cards with Turn on Wi-Fi / Turn on BT / Retry buttons, and auto-retry when returning from system settings. Reuses cached v1.0.6 signing key for in-place updates." \
+            gh release create v1.0.8 build/app/outputs/flutter-apk/ImposterParty-v1.0.8.apk \
+              --title "Imposter Party v1.0.8" \
+              --notes "Accountless Unique Device Identification & Analytics: Android App Set ID API, Jetpack DataStore installation UUID (excluded from backup), optional Play Integrity API wrapper, Android backup/data extraction rules, offline retry/backoff sync service, zero-dependency backend API + SQLite/PostgreSQL schemas + privacy-safe analytics dashboard (/dashboard). Zero accounts or restricted hardware IDs. Reuses cached v1.0.6/v1.0.7 signing key." \
               --latest
           fi

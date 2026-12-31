@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Exclude per-installation UUID so reinstalls are counted accurately as new installations -->
+        <exclude domain="file" path="datastore/installation_identity.preferences_pb" />
+        <!-- Keep opaque device_record_id hint for transparent reset/recovery reporting -->
+        <include domain="file" path="datastore/device_identity_hint.preferences_pb" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Exclude per-installation UUID on device-to-device transfer so the new phone gets its own installation -->
+        <exclude domain="file" path="datastore/installation_identity.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>

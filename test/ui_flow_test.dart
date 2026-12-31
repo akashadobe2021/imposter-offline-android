@@ -206,13 +206,14 @@ void main() {
 
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Sound & Haptics'), findsOneWidget);
+    expect(find.text('Anonymous Device Stats'), findsOneWidget);
     await tester.tap(find.text('Sound & Haptics'));
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(find.text('ABOUT THE DEVELOPER'), 300);
     await tester.pumpAndSettle();
     expect(find.text('Akash Jangra'), findsOneWidget);
-    expect(find.text('VERSION 1.0.7'), findsOneWidget);
+    expect(find.text('VERSION 1.0.8'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

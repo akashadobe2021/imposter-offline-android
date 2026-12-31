@@ -77,3 +77,10 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("com.google.android.gms:play-services-appset:16.1.0")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("com.google.android.play:integrity:1.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+}
