@@ -37,7 +37,12 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'Detective Raj');
-    await tester.tap(find.text('🐼'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('🐼'),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('SAVE BADGE'));
     await tester.pumpAndSettle();
