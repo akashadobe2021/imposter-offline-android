@@ -38,10 +38,34 @@ jobs:
       - name: Run unit, security, multiplayer & UI tests
         run: flutter test --reporter expanded
 
+      - name: Configure persistent release keystore (if secrets set)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            cat <<EOF > android/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Persistent release keystore configured."
+          else
+            echo "::warning::Signing secrets not set; falling back to ephemeral debug keystore. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD for in-place updates."
+          fi
+
       - name: Build release APK
         run: |
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.1.apk
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
