@@ -7,6 +7,7 @@ import '../models/game_config.dart';
 import '../models/player.dart';
 import '../network/protocol.dart';
 import '../network/session_controller.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -50,9 +51,13 @@ class _DiscussionScreenState extends State<DiscussionScreen> {
         if (!mounted) return;
         if (_localSeconds <= 1) {
           timer.cancel();
+          AppSettings.instance.playAlert();
           _goToVoting();
         } else {
           setState(() => _localSeconds--);
+          if (_localSeconds <= 10) {
+            AppSettings.instance.playTick();
+          }
         }
       });
     }

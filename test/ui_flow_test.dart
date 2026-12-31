@@ -213,7 +213,7 @@ void main() {
     await tester.scrollUntilVisible(find.text('ABOUT THE DEVELOPER'), 300);
     await tester.pumpAndSettle();
     expect(find.text('Akash Jangra'), findsOneWidget);
-    expect(find.text('VERSION 1.0.9'), findsOneWidget);
+    expect(find.text('VERSION 1.0.10'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -42,6 +42,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var wifiDirect: WifiDirectTransportManager
     private lateinit var bluetooth: BluetoothTransportManager
     private var deviceIdentityChannel: DeviceIdentityChannel? = null
+    private var hapticManager: HapticFeedbackManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,6 +75,7 @@ class MainActivity : FlutterActivity() {
         wifiDirect = WifiDirectTransportManager(applicationContext, emit)
         bluetooth = BluetoothTransportManager(applicationContext, emit)
         deviceIdentityChannel = DeviceIdentityChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        hapticManager = HapticFeedbackManager(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
             .setStreamHandler(object : EventChannel.StreamHandler {
@@ -465,6 +467,7 @@ class MainActivity : FlutterActivity() {
         wifiDirect.stop()
         bluetooth.stop()
         deviceIdentityChannel?.dispose()
+        hapticManager?.dispose()
         super.onDestroy()
     }
 }

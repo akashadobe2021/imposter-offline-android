@@ -8,6 +8,7 @@ import '../network/native_transport_channel.dart';
 import '../network/room_invite.dart';
 import '../network/security.dart';
 import '../network/transport.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -399,8 +400,10 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
             if (raw == null) return;
             try {
               final invite = RoomInvite.decode(raw);
+              AppSettings.instance.playScan();
               unawaited(_handleInvite(invite));
             } catch (e) {
+              AppSettings.instance.playError();
               setState(() => _statusMessage = 'Invalid QR: $e');
             }
           },
@@ -422,6 +425,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                 icon: _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
                 tooltip: 'Toggle flash',
                 onTap: () {
+                  AppSettings.instance.playToggle();
                   unawaited(_scannerController.toggleTorch());
                   setState(() => _torchOn = !_torchOn);
                 },
@@ -430,7 +434,10 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
               _scannerIconButton(
                 icon: Icons.cameraswitch_rounded,
                 tooltip: 'Switch camera',
-                onTap: () => unawaited(_scannerController.switchCamera()),
+                onTap: () {
+                  AppSettings.instance.playTap();
+                  unawaited(_scannerController.switchCamera());
+                },
               ),
             ],
           ),
@@ -556,6 +563,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                     IconButton(
                       icon: const Icon(Icons.refresh_rounded),
                       onPressed: () {
+                        AppSettings.instance.playTap();
                         setState(() {
                           _isScanningQr = true;
                           _invite = null;
@@ -599,7 +607,10 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
               const SizedBox(height: 12),
             ],
             TextButton.icon(
-              onPressed: () => setState(() => _showManualOptions = !_showManualOptions),
+              onPressed: () {
+                AppSettings.instance.playToggle();
+                setState(() => _showManualOptions = !_showManualOptions);
+              },
               icon: Icon(
                 _showManualOptions ? Icons.expand_less_rounded : Icons.tune_rounded,
                 color: CartoonTheme.mutedInk,
@@ -652,6 +663,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                       children: [
                         GestureDetector(
                           onTap: () async {
+                            AppSettings.instance.playTap();
                             await NativeTransportChannel.openWifiPanel();
                             await Future<void>.delayed(const Duration(seconds: 1));
                             unawaited(_refreshCaps());
@@ -664,6 +676,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                         ),
                         GestureDetector(
                           onTap: () async {
+                            AppSettings.instance.playTap();
                             await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
                             await Future<void>.delayed(const Duration(seconds: 1));
                             unawaited(_refreshCaps());
@@ -677,6 +690,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                         if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
                           GestureDetector(
                             onTap: () async {
+                              AppSettings.instance.playTap();
                               await NativeTransportChannel.openLocationSettings();
                               await Future<void>.delayed(const Duration(seconds: 1));
                               unawaited(_refreshCaps());
@@ -702,7 +716,10 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                   ),
                   if (otherPeers.isNotEmpty)
                     TextButton(
-                      onPressed: () => setState(() => _showOtherDevices = !_showOtherDevices),
+                      onPressed: () {
+                        AppSettings.instance.playToggle();
+                        setState(() => _showOtherDevices = !_showOtherDevices);
+                      },
                       style: TextButton.styleFrom(
                         padding: EdgeInsets.zero,
                         minimumSize: Size.zero,
@@ -750,7 +767,10 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                           style: const TextStyle(fontSize: 12),
                         ),
                         trailing: FilledButton(
-                          onPressed: () => _joinPeer(peer),
+                          onPressed: () {
+                            AppSettings.instance.playTap();
+                            _joinPeer(peer);
+                          },
                           child: const Text('JOIN'),
                         ),
                       ),

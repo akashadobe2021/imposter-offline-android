@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -9,6 +11,8 @@ import '../models/player.dart';
 class AppSettings extends ChangeNotifier {
   AppSettings._();
   static final AppSettings instance = AppSettings._();
+
+  static const MethodChannel _hapticsChannel = MethodChannel('imposter/haptics');
 
   bool _soundAndHaptics = true;
   int _roundsPlayed = 0;
@@ -24,31 +28,81 @@ class AppSettings extends ChangeNotifier {
     if (_soundAndHaptics == value) return;
     _soundAndHaptics = value;
     notifyListeners();
-    if (value) playTap();
+    if (value) playToggle();
   }
 
+  Future<void> _vibrate(String type, Future<void> Function() fallback) async {
+    if (!_soundAndHaptics) return;
+    try {
+      final handled = await _hapticsChannel.invokeMethod<bool>('vibrate', {'type': type});
+      if (handled == true) return;
+    } on MissingPluginException {
+      // Fallback to Flutter HapticFeedback (non-Android / tests).
+    } on PlatformException {
+      // Fallback below.
+    }
+    await fallback();
+  }
+
+  /// Subtle detent for slider steps, candidate picks, and emoji picks.
+  void playTick() {
+    if (!_soundAndHaptics) return;
+    unawaited(_vibrate('tick', HapticFeedback.selectionClick));
+  }
+
+  /// Crisp click for switches, radio/chip toggles, and dropdowns.
+  void playToggle() {
+    if (!_soundAndHaptics) return;
+    unawaited(_vibrate('click', HapticFeedback.lightImpact));
+    unawaited(SystemSound.play(SystemSoundType.click));
+  }
+
+  /// Standard tactile click for buttons and navigation actions.
   void playTap() {
     if (!_soundAndHaptics) return;
-    HapticFeedback.lightImpact();
-    SystemSound.play(SystemSoundType.click);
+    unawaited(_vibrate('click', HapticFeedback.lightImpact));
+    unawaited(SystemSound.play(SystemSoundType.click));
   }
 
+  /// Stronger tap for role reveals and key state transitions.
   void playReveal() {
     if (!_soundAndHaptics) return;
-    HapticFeedback.mediumImpact();
-    SystemSound.play(SystemSoundType.click);
+    unawaited(_vibrate('heavy', HapticFeedback.mediumImpact));
+    unawaited(SystemSound.play(SystemSoundType.click));
   }
 
+  /// Celebratory heavy pulse for game start, hotspot ready, and round results.
   void playSuccess() {
     if (!_soundAndHaptics) return;
-    HapticFeedback.heavyImpact();
-    SystemSound.play(SystemSoundType.click);
+    unawaited(_vibrate('heavy', HapticFeedback.heavyImpact));
+    unawaited(SystemSound.play(SystemSoundType.click));
+  }
+
+  /// Crisp double-pulse when a QR code scans successfully.
+  void playScan() {
+    if (!_soundAndHaptics) return;
+    unawaited(_vibrate('scan', HapticFeedback.mediumImpact));
+    unawaited(SystemSound.play(SystemSoundType.click));
+  }
+
+  /// Friendly double-tap when a new player joins the lobby.
+  void playJoin() {
+    if (!_soundAndHaptics) return;
+    unawaited(_vibrate('join', HapticFeedback.mediumImpact));
+    unawaited(SystemSound.play(SystemSoundType.click));
+  }
+
+  /// Warning pattern for invalid QR codes, errors, or disconnects.
+  void playError() {
+    if (!_soundAndHaptics) return;
+    unawaited(_vibrate('error', HapticFeedback.vibrate));
+    unawaited(SystemSound.play(SystemSoundType.alert));
   }
 
   void playAlert() {
     if (!_soundAndHaptics) return;
-    HapticFeedback.vibrate();
-    SystemSound.play(SystemSoundType.alert);
+    unawaited(_vibrate('error', HapticFeedback.vibrate));
+    unawaited(SystemSound.play(SystemSoundType.alert));
   }
 
   /// Awards points after each round:

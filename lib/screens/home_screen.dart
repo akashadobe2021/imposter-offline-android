@@ -6,6 +6,7 @@ import '../models/game_config.dart';
 import '../models/player.dart';
 import '../network/native_transport_channel.dart';
 import '../network/room_invite.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -42,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _editProfile() {
+    AppSettings.instance.playTap();
     final controller = TextEditingController(text: _playerName);
     String pickedAvatar = _avatar;
     showModalBottomSheet<void>(
@@ -79,6 +81,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   IconButton(
                     tooltip: 'Randomize name & icon',
                     onPressed: () {
+                      AppSettings.instance.playTap();
                       final next = GameEngine.randomPlayerIdentity();
                       setModalState(() {
                         controller.text = next.name;
@@ -106,7 +109,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: GameEngine.avatars.take(12).map((emoji) {
                   final selected = emoji == pickedAvatar;
                   return GestureDetector(
-                    onTap: () => setModalState(() => pickedAvatar = emoji),
+                    onTap: () {
+                      AppSettings.instance.playTick();
+                      setModalState(() => pickedAvatar = emoji);
+                    },
                     child: Container(
                       width: 46,
                       height: 46,
@@ -184,10 +190,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   GestureDetector(
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                    ),
+                    onTap: () {
+                      AppSettings.instance.playTap();
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                      );
+                    },
                     child: const CartoonCard(
                       padding: EdgeInsets.all(10),
                       borderRadius: 999,

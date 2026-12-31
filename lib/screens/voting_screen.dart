@@ -197,7 +197,12 @@ class _VotingScreenState extends State<VotingScreen> {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 10),
                         child: GestureDetector(
-                          onTap: () => setState(() => _selected = p.id),
+                          onTap: () {
+                            if (_selected != p.id) {
+                              AppSettings.instance.playTick();
+                            }
+                            setState(() => _selected = p.id);
+                          },
                           child: CartoonCard(
                             color: selected ? CartoonTheme.purpleSoft : CartoonTheme.surface,
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -226,7 +231,12 @@ class _VotingScreenState extends State<VotingScreen> {
                     }),
                     if (widget.config.allowSkipVote)
                       GestureDetector(
-                        onTap: () => setState(() => _selected = GameEngine.skipVoteId),
+                        onTap: () {
+                          if (_selected != GameEngine.skipVoteId) {
+                            AppSettings.instance.playTick();
+                          }
+                          setState(() => _selected = GameEngine.skipVoteId);
+                        },
                         child: CartoonCard(
                           color: _selected == GameEngine.skipVoteId
                               ? CartoonTheme.yellowSoft

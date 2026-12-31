@@ -11,6 +11,7 @@ import '../network/protocol.dart';
 import '../network/room_invite.dart';
 import '../network/session_controller.dart';
 import '../network/transport.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -56,6 +57,8 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
   bool _hostAttemptInFlight = false;
   bool _pendingRetryOnResume = false;
   bool _hasError = false;
+  bool _hotspotReadyHapticPlayed = false;
+  int _lastPlayerCount = 0;
   String? _statusNote;
 
   @override
@@ -69,7 +72,9 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
         Player(id: 'p2', name: 'Player 2', avatar: '🐸', ready: true),
         Player(id: 'p3', name: 'Player 3', avatar: '🐼', ready: true),
       ]);
+      _lastPlayerCount = _localPlayers.length;
     } else {
+      _lastPlayerCount = widget.isHost ? 1 : 0;
       unawaited(_initNetworkSession());
     }
   }
@@ -115,6 +120,10 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
     if (transport is NativeTransportChannel) {
       _hostInfoSub = transport.hostInfoEvents.listen((info) {
         if (!mounted) return;
+        final becameReady = !_hotspotReadyHapticPlayed &&
+            !_liveInvite.hasDirectWifi &&
+            info.ssid.isNotEmpty &&
+            info.psk.isNotEmpty;
         setState(() {
           _liveInvite = _liveInvite.copyWith(
             ssid: info.ssid.isNotEmpty ? info.ssid : _liveInvite.ssid,
@@ -124,6 +133,10 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
             btName: info.btName.isNotEmpty ? info.btName : _liveInvite.btName,
           );
         });
+        if (becameReady) {
+          _hotspotReadyHapticPlayed = true;
+          AppSettings.instance.playSuccess();
+        }
       });
     }
 
@@ -293,8 +306,17 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final session = _session;
     if (session == null) return;
+    final newCount = session.players.length;
+    if (newCount > _lastPlayerCount) {
+      AppSettings.instance.playJoin();
+    } else if (newCount < _lastPlayerCount) {
+      AppSettings.instance.playError();
+    }
+    _lastPlayerCount = newCount;
+
     if (session.phase == GamePhase.roleReveal && !_navigatedToGame) {
       _navigatedToGame = true;
+      AppSettings.instance.playSuccess();
       Navigator.push(
         context,
         MaterialPageRoute(
@@ -332,6 +354,7 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
 
   void _addPassAndPlayPlayer() {
     if (_localPlayers.length >= widget.config.maxPlayers) return;
+    AppSettings.instance.playTap();
     final nextIdx = _localPlayers.length + 1;
     final controller = TextEditingController(text: 'Player $nextIdx');
     showDialog<void>(
@@ -345,10 +368,17 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
           decoration: const InputDecoration(labelText: 'Player name', counterText: ''),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('CANCEL')),
+          TextButton(
+            onPressed: () {
+              AppSettings.instance.playTap();
+              Navigator.pop(ctx);
+            },
+            child: const Text('CANCEL'),
+          ),
           FilledButton(
             onPressed: () {
               final name = controller.text.trim();
+              AppSettings.instance.playJoin();
               setState(() {
                 _localPlayers.add(Player(
                   id: 'p$nextIdx-${DateTime.now().millisecondsSinceEpoch}',
@@ -356,6 +386,7 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
                   avatar: GameEngine.avatars[(nextIdx - 1) % GameEngine.avatars.length],
                   ready: true,
                 ));
+                _lastPlayerCount = _localPlayers.length;
               });
               Navigator.pop(ctx);
             },
@@ -367,6 +398,7 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
   }
 
   void _showQrModal() {
+    AppSettings.instance.playTap();
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
@@ -694,7 +726,13 @@ class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
                                   else if (widget.passAndPlay && idx > 0)
                                     IconButton(
                                       icon: const Icon(Icons.close_rounded, color: CartoonTheme.coral),
-                                      onPressed: () => setState(() => _localPlayers.removeAt(idx)),
+                                      onPressed: () {
+                                        AppSettings.instance.playTick();
+                                        setState(() {
+                                          _localPlayers.removeAt(idx);
+                                          _lastPlayerCount = _localPlayers.length;
+                                        });
+                                      },
                                     )
                                   else
                                     Icon(

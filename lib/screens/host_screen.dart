@@ -7,6 +7,7 @@ import '../models/player.dart';
 import '../network/native_transport_channel.dart';
 import '../network/room_invite.dart';
 import '../network/security.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -56,6 +57,7 @@ class _HostScreenState extends State<HostScreen> {
   }
 
   void _openCustomWordsDialog() {
+    AppSettings.instance.playTap();
     final controller = TextEditingController();
     showDialog<void>(
       context: context,
@@ -87,6 +89,7 @@ class _HostScreenState extends State<HostScreen> {
                       onPressed: () {
                         final w = controller.text.trim();
                         if (w.isEmpty) return;
+                        AppSettings.instance.playTap();
                         setDialogState(() {
                           _customWords.add(w);
                           controller.clear();
@@ -107,6 +110,7 @@ class _HostScreenState extends State<HostScreen> {
                       .map((entry) => Chip(
                             label: Text(entry.value, style: const TextStyle(fontWeight: FontWeight.w800)),
                             onDeleted: () {
+                              AppSettings.instance.playTick();
                               setDialogState(() => _customWords.removeAt(entry.key));
                               setState(() {});
                             },
@@ -117,7 +121,13 @@ class _HostScreenState extends State<HostScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('DONE')),
+            TextButton(
+              onPressed: () {
+                AppSettings.instance.playTap();
+                Navigator.pop(ctx);
+              },
+              child: const Text('DONE'),
+            ),
           ],
         ),
       ),
@@ -157,10 +167,16 @@ class _HostScreenState extends State<HostScreen> {
                   max: 20,
                   divisions: 17,
                   label: '$_players',
-                  onChanged: (v) => setState(() {
-                    _players = v.round();
-                    if (_imposters >= _players) _imposters = _players - 1;
-                  }),
+                  onChanged: (v) {
+                    final next = v.round();
+                    if (next != _players) {
+                      AppSettings.instance.playTick();
+                    }
+                    setState(() {
+                      _players = next;
+                      if (_imposters >= _players) _imposters = _players - 1;
+                    });
+                  },
                 ),
                 _sliderLabel('Imposters', _randomImposters ? 'RANDOM' : '$_imposters'),
                 Slider(
@@ -171,27 +187,42 @@ class _HostScreenState extends State<HostScreen> {
                   label: '$_imposters',
                   onChanged: _randomImposters
                       ? null
-                      : (v) => setState(() => _imposters = v.round()),
+                      : (v) {
+                          final next = v.round();
+                          if (next != _imposters) {
+                            AppSettings.instance.playTick();
+                          }
+                          setState(() => _imposters = next);
+                        },
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Random imposter mode', style: TextStyle(fontWeight: FontWeight.w800)),
                   subtitle: const Text('Could be 0, normal, or all imposters!'),
                   value: _randomImposters,
-                  onChanged: (v) => setState(() => _randomImposters = v),
+                  onChanged: (v) {
+                    AppSettings.instance.playToggle();
+                    setState(() => _randomImposters = v);
+                  },
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Hints for imposter', style: TextStyle(fontWeight: FontWeight.w800)),
                   subtitle: const Text('Give the imposter a 1-word clue'),
                   value: _hintsForImposter,
-                  onChanged: (v) => setState(() => _hintsForImposter = v),
+                  onChanged: (v) {
+                    AppSettings.instance.playToggle();
+                    setState(() => _hintsForImposter = v);
+                  },
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Time limit', style: TextStyle(fontWeight: FontWeight.w800)),
                   value: _timeLimitEnabled,
-                  onChanged: (v) => setState(() => _timeLimitEnabled = v),
+                  onChanged: (v) {
+                    AppSettings.instance.playToggle();
+                    setState(() => _timeLimitEnabled = v);
+                  },
                 ),
                 if (_timeLimitEnabled) ...[
                   _sliderLabel('Duration', '${_discussionSeconds ~/ 60} min ${_discussionSeconds % 60 == 0 ? '' : '${_discussionSeconds % 60}s'}'.trim()),
@@ -201,7 +232,13 @@ class _HostScreenState extends State<HostScreen> {
                     max: 300,
                     divisions: 8,
                     label: '${_discussionSeconds}s',
-                    onChanged: (v) => setState(() => _discussionSeconds = v.round()),
+                    onChanged: (v) {
+                      final next = v.round();
+                      if (next != _discussionSeconds) {
+                        AppSettings.instance.playTick();
+                      }
+                      setState(() => _discussionSeconds = next);
+                    },
                   ),
                 ],
                 const SizedBox(height: 8),
@@ -210,15 +247,18 @@ class _HostScreenState extends State<HostScreen> {
                   children: [
                     const Text('Categories', style: TextStyle(fontWeight: FontWeight.w800)),
                     TextButton(
-                      onPressed: () => setState(() {
-                        if (_selectedCategories.length == GameEngine.categories.length) {
-                          _selectedCategories
-                            ..clear()
-                            ..add('Everyday');
-                        } else {
-                          _selectedCategories.addAll(GameEngine.categories.keys);
-                        }
-                      }),
+                      onPressed: () {
+                        AppSettings.instance.playToggle();
+                        setState(() {
+                          if (_selectedCategories.length == GameEngine.categories.length) {
+                            _selectedCategories
+                              ..clear()
+                              ..add('Everyday');
+                          } else {
+                            _selectedCategories.addAll(GameEngine.categories.keys);
+                          }
+                        });
+                      },
                       child: Text(
                         _selectedCategories.length == GameEngine.categories.length
                             ? 'RESET'
@@ -239,6 +279,7 @@ class _HostScreenState extends State<HostScreen> {
                         selected: active,
                         selectedColor: CartoonTheme.yellowSoft,
                         onSelected: (selected) {
+                          AppSettings.instance.playTick();
                           setState(() {
                             if (selected) {
                               _selectedCategories.add(cat);
@@ -281,7 +322,10 @@ class _HostScreenState extends State<HostScreen> {
                       child: Text('Auto (Wi-Fi Direct + BT)', overflow: TextOverflow.ellipsis),
                     ),
                   ],
-                  onChanged: (v) => setState(() => _transport = v ?? _transport),
+                  onChanged: (v) {
+                    AppSettings.instance.playToggle();
+                    setState(() => _transport = v ?? _transport);
+                  },
                 ),
                 const SizedBox(height: 10),
                 Wrap(
@@ -290,6 +334,7 @@ class _HostScreenState extends State<HostScreen> {
                   children: [
                     GestureDetector(
                       onTap: () async {
+                        AppSettings.instance.playTap();
                         await NativeTransportChannel.openWifiPanel();
                         await Future<void>.delayed(const Duration(seconds: 1));
                         unawaited(_loadCapabilities());
@@ -306,6 +351,7 @@ class _HostScreenState extends State<HostScreen> {
                     ),
                     GestureDetector(
                       onTap: () async {
+                        AppSettings.instance.playTap();
                         await NativeTransportChannel.ensureBluetoothEnabled(discoverable: true);
                         await Future<void>.delayed(const Duration(seconds: 1));
                         unawaited(_loadCapabilities());
@@ -321,6 +367,7 @@ class _HostScreenState extends State<HostScreen> {
                     if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
                       GestureDetector(
                         onTap: () async {
+                          AppSettings.instance.playTap();
                           await NativeTransportChannel.openLocationSettings();
                           await Future<void>.delayed(const Duration(seconds: 1));
                           unawaited(_loadCapabilities());
@@ -338,7 +385,10 @@ class _HostScreenState extends State<HostScreen> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Allow skip vote', style: TextStyle(fontWeight: FontWeight.w800)),
                   value: _allowSkipVote,
-                  onChanged: (v) => setState(() => _allowSkipVote = v),
+                  onChanged: (v) {
+                    AppSettings.instance.playToggle();
+                    setState(() => _allowSkipVote = v);
+                  },
                 ),
               ],
             ),
