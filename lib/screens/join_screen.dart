@@ -371,7 +371,9 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Join a Game')),
-      body: ListView(
+      body: SafeArea(
+        top: false,
+        child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           if (_isScanningQr) ...[
@@ -503,6 +505,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
               ),
             ),
         ],
+      ),
       ),
     );
   }

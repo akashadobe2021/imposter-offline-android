@@ -211,7 +211,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
             ),
         ],
       ),
-      body: Padding(
+      body: SafeArea(
+        top: false,
+        child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -335,6 +337,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
               ),
           ],
         ),
+      ),
       ),
     );
   }

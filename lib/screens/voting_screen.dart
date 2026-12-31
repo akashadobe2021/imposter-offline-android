@@ -115,7 +115,9 @@ class _VotingScreenState extends State<VotingScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Cast Your Vote')),
-      body: Padding(
+      body: SafeArea(
+        top: false,
+        child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -253,6 +255,7 @@ class _VotingScreenState extends State<VotingScreen> {
               ),
           ],
         ),
+      ),
       ),
     );
   }

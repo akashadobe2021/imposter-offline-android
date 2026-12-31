@@ -135,7 +135,9 @@ class _HostScreenState extends State<HostScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Host a Game')),
-      body: ListView(
+      body: SafeArea(
+        top: false,
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
         children: [
           CartoonCard(
@@ -389,6 +391,7 @@ class _HostScreenState extends State<HostScreen> {
             },
           ),
         ],
+      ),
       ),
     );
   }

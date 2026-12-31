@@ -82,7 +82,9 @@ class _RoleScreenState extends State<RoleScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Private Role Reveal')),
-      body: Padding(
+      body: SafeArea(
+        top: false,
+        child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -232,6 +234,7 @@ class _RoleScreenState extends State<RoleScreen> {
               ),
           ],
         ),
+      ),
       ),
     );
   }

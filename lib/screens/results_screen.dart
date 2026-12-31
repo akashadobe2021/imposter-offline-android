@@ -36,7 +36,9 @@ class ResultsScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Round Results'), automaticallyImplyLeading: false),
-      body: ListView(
+      body: SafeArea(
+        top: false,
+        child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           CartoonCard(
@@ -176,6 +178,7 @@ class ResultsScreen extends StatelessWidget {
             onTap: () => Navigator.popUntil(context, (r) => r.isFirst),
           ),
         ],
+      ),
       ),
     );
   }
