@@ -11,7 +11,7 @@ class ImposterApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Imposter Offline',
+      title: 'Imposter Party',
       theme: CartoonTheme.build(),
       home: const HomeScreen(),
     );

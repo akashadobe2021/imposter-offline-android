@@ -36,11 +36,13 @@ jobs:
         run: flutter test --reporter expanded
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: |
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.0.apk
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: imposter-offline-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: ImposterParty-v1.0.0-apk
+          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.0.apk
           retention-days: 30
