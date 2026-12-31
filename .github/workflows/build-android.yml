@@ -38,6 +38,13 @@ jobs:
       - name: Run unit, security, multiplayer & UI tests
         run: flutter test --reporter expanded
 
+      - name: Cache debug keystore for consistent test updates
+        id: cache-debug-key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Configure persistent release keystore (if secrets set)
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -55,7 +62,14 @@ jobs:
           EOF
             echo "Persistent release keystore configured."
           else
-            echo "::warning::Signing secrets not set; falling back to ephemeral debug keystore. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD for in-place updates."
+            echo "Using cached debug keystore (~/.android/debug.keystore) so future test builds keep the same signature."
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -v -keystore ~/.android/debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
 
       - name: Build release APK
@@ -84,6 +98,6 @@ jobs:
           else
             gh release create v1.0.6 build/app/outputs/flutter-apk/ImposterParty-v1.0.6.apk \
               --title "Imposter Party v1.0.6" \
-              --notes "Multi-device fixes: random unique player name & matching icon per device (with dice re-roll), upfront permission requests (Camera, Nearby Wi-Fi, Bluetooth Scan/Connect/Advertise, Location <=12), one-tap Wi-Fi/BT/Location enable prompts, Wi-Fi Direct DNS-SD room advertising & TCP retry/queue, insecure Bluetooth RFCOMM (no forced PIN pairing), and real socket-connect handshake." \
+              --notes "Multi-device fixes: random unique player name & matching icon per device (with dice re-roll), upfront permission requests (Camera, Nearby Wi-Fi, Bluetooth Scan/Connect/Advertise, Location <=12), one-tap Wi-Fi/BT/Location enable prompts, Wi-Fi Direct DNS-SD room advertising & TCP retry/queue, insecure Bluetooth RFCOMM (no forced PIN pairing), real socket-connect handshake, and cached debug keystore for in-place test updates." \
               --latest
           fi
