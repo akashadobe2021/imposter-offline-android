@@ -6,6 +6,7 @@ import '../models/game_config.dart';
 import '../models/player.dart';
 import '../network/protocol.dart';
 import '../network/session_controller.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -110,7 +111,12 @@ class _RoleScreenState extends State<RoleScreen> {
             ),
             const SizedBox(height: 24),
             GestureDetector(
-              onTap: role == null ? null : () => setState(() => _revealed = !_revealed),
+              onTap: role == null
+                  ? null
+                  : () {
+                      AppSettings.instance.playReveal();
+                      setState(() => _revealed = !_revealed);
+                    },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),

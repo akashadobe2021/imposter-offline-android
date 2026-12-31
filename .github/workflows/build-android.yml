@@ -61,7 +61,7 @@ jobs:
       - name: Build release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.4.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk
 
       - name: Clean up temporary keystore files
         if: always()
@@ -70,20 +70,20 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImposterParty-v1.0.4-apk
-          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.4.apk
+          name: ImposterParty-v1.0.5-apk
+          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk
           retention-days: 30
 
-      - name: Attach APK to GitHub Release v1.0.4
+      - name: Attach APK to GitHub Release v1.0.5
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.4 >/dev/null 2>&1; then
-            gh release upload v1.0.4 build/app/outputs/flutter-apk/ImposterParty-v1.0.4.apk --clobber
+          if gh release view v1.0.5 >/dev/null 2>&1; then
+            gh release upload v1.0.5 build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk --clobber
           else
-            gh release create v1.0.4 build/app/outputs/flutter-apk/ImposterParty-v1.0.4.apk \
-              --title "Imposter Party v1.0.4" \
-              --notes "Auto-hide Android bottom navigation bar while playing (WindowInsetsControllerCompat transient immersive bars) and wrap all screens in SafeArea so bottom buttons are never overlapped." \
+            gh release create v1.0.5 build/app/outputs/flutter-apk/ImposterParty-v1.0.5.apk \
+              --title "Imposter Party v1.0.5" \
+              --notes "New in v1.0.5: Settings gear icon with About the Developer (Akash Jangra), Sound & Haptics feedback, 4 new word packs (India & Desi, Animals, Party & Fun, Tech & Gaming — 144 curated words total), cross-round Scoreboard & Play Next Round button, and golden cartoon splash screen." \
               --latest
           fi

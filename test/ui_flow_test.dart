@@ -180,12 +180,36 @@ void main() {
     expect(crewWins || imposterWins, isTrue);
     expect(find.text('SECRET WORD'), findsOneWidget);
     expect(find.text('VOTE BREAKDOWN'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('SCOREBOARD'), 250);
+    expect(find.text('SCOREBOARD'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('PLAY NEXT ROUND'), 250);
+    expect(find.text('PLAY NEXT ROUND'), findsOneWidget);
 
     // Return home
-    await tester.ensureVisible(find.text('BACK TO HOME'));
+    await tester.scrollUntilVisible(find.text('BACK TO HOME'), 250);
     await tester.tap(find.text('BACK TO HOME'));
     await tester.pumpAndSettle();
     expect(find.byType(HomeScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Settings gear opens SettingsScreen with Sound toggle and Akash Jangra developer credit', (tester) async {
+    _setPhoneViewport(tester, width: 412, height: 915);
+    await tester.pumpWidget(const ImposterApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.bySemanticsLabel('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Sound & Haptics'), findsOneWidget);
+    await tester.tap(find.text('Sound & Haptics'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('ABOUT THE DEVELOPER'), 300);
+    await tester.pumpAndSettle();
+    expect(find.text('Akash Jangra'), findsOneWidget);
+    expect(find.text('VERSION 1.0.5'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

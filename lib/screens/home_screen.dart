@@ -9,6 +9,7 @@ import '../widgets/game_button.dart';
 import 'host_screen.dart';
 import 'join_screen.dart';
 import 'lobby_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -141,8 +142,26 @@ class _HomeScreenState extends State<HomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
+                  GestureDetector(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                    ),
+                    child: const CartoonCard(
+                      padding: EdgeInsets.all(10),
+                      borderRadius: 999,
+                      shadowOffset: 3,
+                      color: CartoonTheme.surface,
+                      child: Icon(
+                        Icons.settings_rounded,
+                        size: 22,
+                        color: CartoonTheme.ink,
+                        semanticLabel: 'Settings',
+                      ),
+                    ),
+                  ),
                   GestureDetector(
                     onTap: _editProfile,
                     child: CartoonCard(

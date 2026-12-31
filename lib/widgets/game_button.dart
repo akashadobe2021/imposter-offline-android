@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 
 class GameButton extends StatefulWidget {
@@ -37,7 +38,12 @@ class _GameButtonState extends State<GameButton> {
       onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
       onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
       onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
-      onTap: widget.onTap,
+      onTap: enabled
+          ? () {
+              AppSettings.instance.playTap();
+              widget.onTap?.call();
+            }
+          : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 80),
         width: double.infinity,

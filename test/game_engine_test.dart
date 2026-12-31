@@ -66,4 +66,20 @@ void main() {
     expect(skipOutcome.skipped, isTrue);
     expect(skipOutcome.winner, Winner.imposters);
   });
+
+  test('includes expanded Indian & party word packs with imposter hints', () {
+    expect(GameEngine.categories.length, 9);
+    for (final cat in ['India & Desi', 'Animals', 'Party & Fun', 'Tech & Gaming']) {
+      expect(GameEngine.categories.containsKey(cat), isTrue);
+      final players = List.generate(4, (i) => Player(id: 'p$i', name: 'P$i'));
+      final roles = engine.deal(
+        players,
+        GameConfig(category: cat, categories: [cat], hintsForImposter: true),
+        random: Random(9),
+      );
+      final imposter = roles.values.firstWhere((r) => r.isImposter);
+      expect(imposter.hint.isNotEmpty, isTrue);
+      expect(imposter.category, cat);
+    }
+  });
 }

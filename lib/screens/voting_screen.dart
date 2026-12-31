@@ -6,6 +6,7 @@ import '../models/game_config.dart';
 import '../models/player.dart';
 import '../network/protocol.dart';
 import '../network/session_controller.dart';
+import '../services/app_settings.dart';
 import '../theme/cartoon_theme.dart';
 import '../widgets/cartoon_card.dart';
 import '../widgets/game_button.dart';
@@ -56,12 +57,18 @@ class _VotingScreenState extends State<VotingScreen> {
         session.lastOutcome != null &&
         !_navigated) {
       _navigated = true;
+      AppSettings.instance.recordRound(
+        players: session.players,
+        outcome: session.lastOutcome!,
+      );
+      AppSettings.instance.playSuccess();
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
           builder: (_) => ResultsScreen(
             players: session.players,
             outcome: session.lastOutcome!,
+            config: widget.config,
             session: session,
           ),
         ),
@@ -93,12 +100,18 @@ class _VotingScreenState extends State<VotingScreen> {
         votes: _localVotes,
         roles: widget.passAndPlayRoles!,
       );
+      AppSettings.instance.recordRound(
+        players: widget.players,
+        outcome: outcome,
+      );
+      AppSettings.instance.playSuccess();
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
           builder: (_) => ResultsScreen(
             players: widget.players,
             outcome: outcome,
+            config: widget.config,
           ),
         ),
       );
