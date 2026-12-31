@@ -60,10 +60,10 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            // Disable R8 shrinking so MlKitInitProvider, ComponentRegistrars,
+            // CameraX, and mobile_scanner are never stripped or mismatched.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }
