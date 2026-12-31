@@ -61,7 +61,7 @@ jobs:
       - name: Build release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.1.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.2.apk
 
       - name: Clean up temporary keystore files
         if: always()
@@ -70,20 +70,20 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImposterParty-v1.0.1-apk
-          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.1.apk
+          name: ImposterParty-v1.0.2-apk
+          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.2.apk
           retention-days: 30
 
-      - name: Attach APK to GitHub Release v1.0.1
+      - name: Attach APK to GitHub Release v1.0.2
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.1 >/dev/null 2>&1; then
-            gh release upload v1.0.1 build/app/outputs/flutter-apk/ImposterParty-v1.0.1.apk --clobber
+          if gh release view v1.0.2 >/dev/null 2>&1; then
+            gh release upload v1.0.2 build/app/outputs/flutter-apk/ImposterParty-v1.0.2.apk --clobber
           else
-            gh release create v1.0.1 build/app/outputs/flutter-apk/ImposterParty-v1.0.1.apk \
-              --title "Imposter Party v1.0.1" \
-              --notes "Camera QR scanner fix: explicit CAMERA runtime permission flow, lifecycle management, flash/camera-switch buttons, actionable retry/settings fallback, and ML Kit/CameraX ProGuard keep rules." \
+            gh release create v1.0.2 build/app/outputs/flutter-apk/ImposterParty-v1.0.2.apk \
+              --title "Imposter Party v1.0.2" \
+              --notes "Fresh production package ID (\`com.imposterparty.game\`) to avoid any leftover \`com.example.imposter_offline\` install conflict, minimal ML Kit ProGuard rules, and complete QR camera permission/lifecycle fix." \
               --latest
           fi
