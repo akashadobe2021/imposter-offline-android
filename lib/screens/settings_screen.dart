@@ -228,7 +228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 4),
                   const BadgePill(
-                    label: 'VERSION 1.0.10',
+                    label: 'VERSION 1.1.0',
                     color: CartoonTheme.surface,
                   ),
                   const SizedBox(height: 14),

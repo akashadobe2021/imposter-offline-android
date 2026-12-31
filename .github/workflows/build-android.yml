@@ -78,7 +78,7 @@ jobs:
       - name: Build release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.0.10.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.1.0.apk
 
       - name: Clean up temporary keystore files
         if: always()
@@ -87,20 +87,20 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImposterParty-v1.0.10-apk
-          path: build/app/outputs/flutter-apk/ImposterParty-v1.0.10.apk
+          name: ImposterParty-v1.1.0-apk
+          path: build/app/outputs/flutter-apk/ImposterParty-v1.1.0.apk
           retention-days: 30
 
-      - name: Attach APK to GitHub Release v1.0.10
+      - name: Attach APK to GitHub Release v1.1.0
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.10 >/dev/null 2>&1; then
-            gh release upload v1.0.10 build/app/outputs/flutter-apk/ImposterParty-v1.0.10.apk --clobber
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            gh release upload v1.1.0 build/app/outputs/flutter-apk/ImposterParty-v1.1.0.apk --clobber
           else
-            gh release create v1.0.10 build/app/outputs/flutter-apk/ImposterParty-v1.0.10.apk \
-              --title "Imposter Party v1.0.10" \
+            gh release create v1.1.0 build/app/outputs/flutter-apk/ImposterParty-v1.1.0.apk \
+              --title "Imposter Party v1.1.0" \
               --notes "Full Native Haptic Feedback: added VIBRATE permission + native Android Vibrator/VibrationEffect engine (reliable on Samsung One UI and all Android phones) with distinct tactile patterns for sliders (detent ticks), switches/chips/dropdowns (clicks), all buttons & camera controls, QR scan success/invalid QR, new players joining the lobby (friendly double-tap), hotspot QR ready, voting selection, and discussion countdown. Respects Sound & Haptics toggle. Reuses cached v1.0.6-v1.0.9 signing key." \
               --latest
           fi
