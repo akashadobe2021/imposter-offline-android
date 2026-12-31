@@ -36,7 +36,7 @@ class _HostScreenState extends State<HostScreen> {
   bool _hintsForImposter = true;
   bool _timeLimitEnabled = true;
   bool _randomImposters = false;
-  String _transport = 'wifi_direct';
+  String _transport = 'auto';
   bool _allowSkipVote = true;
 
   late final String _room = RoomInvite.newCode();
@@ -279,7 +279,7 @@ class _HostScreenState extends State<HostScreen> {
                     ),
                     DropdownMenuItem(
                       value: 'auto',
-                      child: Text('Auto (Wi-Fi Direct → BT)', overflow: TextOverflow.ellipsis),
+                      child: Text('Auto (Wi-Fi Direct + BT)', overflow: TextOverflow.ellipsis),
                     ),
                   ],
                   onChanged: (v) => setState(() => _transport = v ?? _transport),

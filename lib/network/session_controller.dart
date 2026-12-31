@@ -105,6 +105,11 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setConnectionStatus(String message) {
+    _connectionStatus = message;
+    notifyListeners();
+  }
+
   Future<void> joinHost(String hostPeerId) async {
     _activeHostPeerId = hostPeerId;
     _awaitingHello = true;
@@ -115,6 +120,28 @@ class SessionController extends ChangeNotifier {
     // Queue/send hello right away; LoopbackTransport handles it immediately,
     // and native Wi-Fi Direct / BT transports buffer it until socket connects.
     await _sendSignedTo(hostPeerId, {
+      'type': MessageType.hello,
+      'player': localPlayer.toJson(),
+      'roomCode': roomCode,
+    });
+  }
+
+  /// Directly connects to a host's Wi-Fi Direct group using QR credentials
+  /// (Android 10+ WifiNetworkSpecifier) and sends the signed hello handshake.
+  Future<void> joinHostDirect({
+    required String ssid,
+    required String psk,
+    required String hostIp,
+    required int port,
+    required Future<void> Function() connectAction,
+  }) async {
+    _activeHostPeerId = 'host';
+    _awaitingHello = true;
+    _welcomed = false;
+    _connectionStatus = 'Connecting to host Wi-Fi ($ssid)...';
+    notifyListeners();
+    await connectAction();
+    await _sendSignedTo('host', {
       'type': MessageType.hello,
       'player': localPlayer.toJson(),
       'roomCode': roomCode,
@@ -335,7 +362,7 @@ class SessionController extends ChangeNotifier {
             notifyListeners();
           }
         }
-      } else if (event.state == 'hosting' || event.state == 'server_ready') {
+      } else if (event.state == 'hosting' || event.state == 'server_ready' || event.state == 'hosting_warning') {
         _connectionStatus = event.detail.isNotEmpty
             ? event.detail
             : 'Hosting room $roomCode — waiting for players';
@@ -370,7 +397,7 @@ class SessionController extends ChangeNotifier {
       _welcomed = false;
       _connectionStatus = 'Disconnected from host';
       notifyListeners();
-    } else if (event.state == 'error') {
+    } else if (event.state == 'direct_connect_failed' || event.state == 'error') {
       _lastError = event.detail;
       _connectionStatus = event.detail.isNotEmpty ? event.detail : 'Could not connect to host';
       notifyListeners();

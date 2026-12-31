@@ -32,6 +32,22 @@ void main() {
     final v1 = RoomInvite.decode(v1Raw);
     expect(v1.roomCode, 'ZZ99XX');
     expect(v1.secret, '');
+    expect(v1.hasDirectWifi, isFalse);
+
+    final direct = v2.copyWith(
+      version: 3,
+      ssid: 'DIRECT-AB-Imposter',
+      psk: 'secretpass99',
+      hostIp: '192.168.49.1',
+      btName: 'Akash Phone',
+    );
+    expect(direct.hasDirectWifi, isTrue);
+    final directDecoded = RoomInvite.decode(direct.encode());
+    expect(directDecoded.ssid, 'DIRECT-AB-Imposter');
+    expect(directDecoded.psk, 'secretpass99');
+    expect(directDecoded.hostIp, '192.168.49.1');
+    expect(directDecoded.btName, 'Akash Phone');
+    expect(directDecoded.hasDirectWifi, isTrue);
   });
 
   test('MessageSigner authenticates valid envelopes and rejects tampering/replays', () {

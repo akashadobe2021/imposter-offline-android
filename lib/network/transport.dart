@@ -8,18 +8,24 @@ class PeerInfo {
     this.name, {
     this.transport = TransportKind.wifiDirect,
     this.connected = false,
+    this.isImposterHost = false,
+    this.roomCode = '',
   });
 
   final String id;
   final String name;
   final TransportKind transport;
   final bool connected;
+  final bool isImposterHost;
+  final String roomCode;
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'transport': transport.name,
         'connected': connected,
+        'isImposterHost': isImposterHost,
+        'roomCode': roomCode,
       };
 }
 

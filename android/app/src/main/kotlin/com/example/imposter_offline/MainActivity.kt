@@ -133,8 +133,16 @@ class MainActivity : FlutterActivity() {
                             promptEnableBluetooth(discoverable = true)
                             bluetooth.host { ok, err ->
                                 mainHandler.post {
-                                    if (ok) result.success(true)
-                                    else result.error("BT_HOST_ERROR", err, null)
+                                    if (ok) {
+                                        emit(mapOf(
+                                            "type" to "host_info",
+                                            "transport" to "bluetooth",
+                                            "btName" to bluetooth.getDeviceName(),
+                                        ))
+                                        result.success(true)
+                                    } else {
+                                        result.error("BT_HOST_ERROR", err, null)
+                                    }
                                 }
                             }
                         } else {
@@ -144,6 +152,68 @@ class MainActivity : FlutterActivity() {
                                     else result.error("WIFI_HOST_ERROR", err, null)
                                 }
                             }
+                        }
+                    }
+
+                    "hostDual" -> {
+                        val port = call.argument<Int>("port") ?: 45678
+                        val roomCode = call.argument<String>("roomCode") ?: ""
+                        val hostName = call.argument<String>("hostName") ?: "Host"
+                        val btName = bluetooth.getDeviceName()
+                        if (btName.isNotEmpty()) {
+                            emit(mapOf(
+                                "type" to "host_info",
+                                "transport" to "bluetooth",
+                                "btName" to btName,
+                            ))
+                        }
+                        var wifiOk = false
+                        var wifiErr: String? = null
+                        var btOk = false
+                        var btErr: String? = null
+                        var remaining = 2
+                        val finishOne: () -> Unit = {
+                            mainHandler.post {
+                                remaining--
+                                if (remaining <= 0) {
+                                    result.success(mapOf(
+                                        "wifiDirect" to wifiOk,
+                                        "bluetooth" to btOk,
+                                        "wifiError" to wifiErr,
+                                        "btError" to btErr,
+                                        "btName" to bluetooth.getDeviceName(),
+                                    ))
+                                }
+                            }
+                        }
+                        if (wifiDirect.isSupported() && wifiDirect.isWifiEnabled()) {
+                            wifiDirect.host(port, roomCode, hostName) { ok, err ->
+                                wifiOk = ok
+                                wifiErr = err
+                                finishOne()
+                            }
+                        } else {
+                            wifiErr = if (!wifiDirect.isSupported()) {
+                                "Wi-Fi Direct not supported"
+                            } else {
+                                "Wi-Fi is turned off"
+                            }
+                            finishOne()
+                        }
+                        if (bluetooth.isAvailable() && bluetooth.isEnabled()) {
+                            promptEnableBluetooth(discoverable = true)
+                            bluetooth.host { ok, err ->
+                                btOk = ok
+                                btErr = err
+                                finishOne()
+                            }
+                        } else {
+                            btErr = if (!bluetooth.isAvailable()) {
+                                "Bluetooth not available"
+                            } else {
+                                "Bluetooth is turned off"
+                            }
+                            finishOne()
                         }
                     }
 
@@ -187,18 +257,43 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "connectDirect" -> {
+                        val ssid = call.argument<String>("ssid") ?: ""
+                        val psk = call.argument<String>("psk") ?: ""
+                        val hostIp = call.argument<String>("hostIp") ?: "192.168.49.1"
+                        val port = call.argument<Int>("port") ?: 45678
+                        wifiDirect.connectByCredentials(ssid, psk, hostIp, port) { ok, err ->
+                            mainHandler.post {
+                                if (ok) result.success(true)
+                                else result.error("WIFI_DIRECT_CONNECT_ERROR", err, null)
+                            }
+                        }
+                    }
+
                     "send" -> {
                         val peerId = call.argument<String>("peerId") ?: ""
                         val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
-                        if (transport == "bluetooth") bluetooth.sendTo(peerId, bytes)
-                        else wifiDirect.sendTo(peerId, bytes)
+                        when {
+                            transport == "bluetooth" -> bluetooth.sendTo(peerId, bytes)
+                            transport == "auto" -> {
+                                if (bluetooth.hasPeer(peerId)) bluetooth.sendTo(peerId, bytes)
+                                else wifiDirect.sendTo(peerId, bytes)
+                            }
+                            else -> wifiDirect.sendTo(peerId, bytes)
+                        }
                         result.success(true)
                     }
 
                     "broadcast" -> {
                         val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
-                        if (transport == "bluetooth") bluetooth.broadcast(bytes)
-                        else wifiDirect.broadcast(bytes)
+                        when (transport) {
+                            "bluetooth" -> bluetooth.broadcast(bytes)
+                            "auto" -> {
+                                wifiDirect.broadcast(bytes)
+                                bluetooth.broadcast(bytes)
+                            }
+                            else -> wifiDirect.broadcast(bytes)
+                        }
                         result.success(true)
                     }
 
@@ -229,6 +324,7 @@ class MainActivity : FlutterActivity() {
             "bluetoothEnabled" to bluetooth.isEnabled(),
             "locationEnabled" to locationEnabled,
             "sdkInt" to Build.VERSION.SDK_INT,
+            "btName" to bluetooth.getDeviceName(),
         )
     }
 

@@ -51,12 +51,14 @@ class BadgePill extends StatelessWidget {
     this.color = CartoonTheme.purpleSoft,
     this.textColor = CartoonTheme.ink,
     this.icon,
+    this.maxLines = 1,
   });
 
   final String label;
   final Color color;
   final Color textColor;
   final IconData? icon;
+  final int maxLines;
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +66,7 @@ class BadgePill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(maxLines > 1 ? 14 : 999),
         border: Border.all(color: CartoonTheme.ink, width: 1.8),
       ),
       child: Row(
@@ -77,7 +79,7 @@ class BadgePill extends StatelessWidget {
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
+              maxLines: maxLines,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11,

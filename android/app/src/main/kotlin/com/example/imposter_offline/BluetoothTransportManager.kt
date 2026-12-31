@@ -68,6 +68,11 @@ class BluetoothTransportManager(
     fun isEnabled(): Boolean = adapter?.isEnabled == true
 
     @SuppressLint("MissingPermission")
+    fun getDeviceName(): String = runCatching { adapter?.name.orEmpty() }.getOrDefault("")
+
+    fun hasPeer(peerId: String): Boolean = hostPeerSockets.containsKey(peerId)
+
+    @SuppressLint("MissingPermission")
     fun host(onResult: (Boolean, String?) -> Unit) {
         val bt = adapter
         if (bt == null || !bt.isEnabled) {
@@ -76,6 +81,12 @@ class BluetoothTransportManager(
         }
         isHost = true
         pendingClientBytes.clear()
+        val replied = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finish: (Boolean, String?) -> Unit = { ok, err ->
+            if (replied.compareAndSet(false, true)) {
+                onResult(ok, err)
+            }
+        }
         executor.execute {
             try {
                 serverSocket?.close()
@@ -83,7 +94,7 @@ class BluetoothTransportManager(
                 val server = bt.listenUsingInsecureRfcommWithServiceRecord(SERVICE_NAME, APP_UUID)
                 serverSocket = server
                 emitState("hosting", "Bluetooth game server listening")
-                onResult(true, null)
+                finish(true, null)
 
                 while (true) {
                     val socket = server.accept() ?: break
@@ -94,7 +105,7 @@ class BluetoothTransportManager(
                 }
             } catch (e: Exception) {
                 emitState("error", e.message ?: "Bluetooth host error")
-                onResult(false, e.message ?: "Bluetooth host failed")
+                finish(false, e.message ?: "Bluetooth host failed")
             }
         }
     }

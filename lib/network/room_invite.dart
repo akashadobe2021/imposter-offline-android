@@ -10,6 +10,10 @@ class RoomInvite {
     this.peerHint = '',
     this.port = 45678,
     this.version = 2,
+    this.ssid = '',
+    this.psk = '',
+    this.hostIp = '',
+    this.btName = '',
   });
 
   final String roomCode;
@@ -19,6 +23,41 @@ class RoomInvite {
   final String peerHint;
   final int port;
   final int version;
+  final String ssid;
+  final String psk;
+  final String hostIp;
+  final String btName;
+
+  /// True when the QR code contains direct Wi-Fi group credentials for
+  /// one-tap Android 10+ auto-connection without waiting on P2P discovery.
+  bool get hasDirectWifi => ssid.isNotEmpty && psk.isNotEmpty;
+
+  RoomInvite copyWith({
+    String? roomCode,
+    String? hostName,
+    String? transport,
+    String? secret,
+    String? peerHint,
+    int? port,
+    int? version,
+    String? ssid,
+    String? psk,
+    String? hostIp,
+    String? btName,
+  }) =>
+      RoomInvite(
+        roomCode: roomCode ?? this.roomCode,
+        hostName: hostName ?? this.hostName,
+        transport: transport ?? this.transport,
+        secret: secret ?? this.secret,
+        peerHint: peerHint ?? this.peerHint,
+        port: port ?? this.port,
+        version: version ?? this.version,
+        ssid: ssid ?? this.ssid,
+        psk: psk ?? this.psk,
+        hostIp: hostIp ?? this.hostIp,
+        btName: btName ?? this.btName,
+      );
 
   String encode() => jsonEncode({
         'v': version,
@@ -28,6 +67,10 @@ class RoomInvite {
         'transport': transport,
         if (secret.isNotEmpty) 'secret': secret,
         if (peerHint.isNotEmpty) 'peer': peerHint,
+        if (ssid.isNotEmpty) 'ssid': ssid,
+        if (psk.isNotEmpty) 'psk': psk,
+        if (hostIp.isNotEmpty) 'ip': hostIp,
+        if (btName.isNotEmpty) 'bt': btName,
         'port': port,
       });
 
@@ -37,7 +80,7 @@ class RoomInvite {
       throw const FormatException('QR payload must be a JSON object.');
     }
     final v = (decoded['v'] as num?)?.toInt();
-    if (decoded['app'] != 'imposter-offline' || (v != 1 && v != 2)) {
+    if (decoded['app'] != 'imposter-offline' || (v != 1 && v != 2 && v != 3)) {
       throw const FormatException('This QR code is not a supported Imposter room.');
     }
     final room = decoded['room'];
@@ -54,6 +97,10 @@ class RoomInvite {
       peerHint: decoded['peer'] as String? ?? '',
       port: (decoded['port'] as num?)?.toInt() ?? 45678,
       version: v ?? 2,
+      ssid: decoded['ssid'] as String? ?? '',
+      psk: decoded['psk'] as String? ?? '',
+      hostIp: decoded['ip'] as String? ?? '',
+      btName: decoded['bt'] as String? ?? '',
     );
   }
 

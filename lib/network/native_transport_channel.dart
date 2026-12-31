@@ -12,6 +12,7 @@ class DeviceCapabilities {
     this.wifiEnabled = false,
     this.locationEnabled = false,
     this.sdkInt = 0,
+    this.btName = '',
   });
 
   final bool wifiDirectAvailable;
@@ -20,6 +21,7 @@ class DeviceCapabilities {
   final bool bluetoothEnabled;
   final bool locationEnabled;
   final int sdkInt;
+  final String btName;
 
   static const unknown = DeviceCapabilities(
     wifiDirectAvailable: false,
@@ -28,11 +30,47 @@ class DeviceCapabilities {
   );
 }
 
-/// Bridges Dart to the native Android Wi-Fi Direct and Bluetooth Classic RFCOMM
-/// transport managers using MethodChannel + EventChannel.
+class HostInfoEvent {
+  const HostInfoEvent({
+    this.ssid = '',
+    this.psk = '',
+    this.hostIp = '',
+    this.port = 45678,
+    this.btName = '',
+  });
+
+  final String ssid;
+  final String psk;
+  final String hostIp;
+  final int port;
+  final String btName;
+}
+
+class HostDualResult {
+  const HostDualResult({
+    required this.wifiDirect,
+    required this.bluetooth,
+    this.wifiError,
+    this.btError,
+    this.btName = '',
+  });
+
+  final bool wifiDirect;
+  final bool bluetooth;
+  final String? wifiError;
+  final String? btError;
+  final String btName;
+
+  bool get anyReady => wifiDirect || bluetooth;
+}
+
+/// Bridges Dart to the native Android Wi-Fi Direct (plus WifiNetworkSpecifier
+/// direct QR join) and Bluetooth Classic RFCOMM transport managers.
 class NativeTransportChannel implements LocalTransport {
-  NativeTransportChannel({TransportKind preferredKind = TransportKind.wifiDirect})
-      : _activeKind = preferredKind {
+  NativeTransportChannel({
+    TransportKind preferredKind = TransportKind.wifiDirect,
+    this.dualStack = false,
+  }) : _activeKind = preferredKind {
     _eventSub = _eventChannel.receiveBroadcastStream().listen(
       _handleNativeEvent,
       onError: (Object err) {
@@ -49,14 +87,18 @@ class NativeTransportChannel implements LocalTransport {
   static const EventChannel _eventChannel = EventChannel('imposter/local_transport/events');
 
   TransportKind _activeKind;
+  bool dualStack;
   StreamSubscription<dynamic>? _eventSub;
 
   final _peersController = StreamController<List<PeerInfo>>.broadcast();
   final _packetsController = StreamController<IncomingPacket>.broadcast();
   final _eventController = StreamController<TransportStateEvent>.broadcast();
+  final _hostInfoController = StreamController<HostInfoEvent>.broadcast();
 
   @override
   TransportKind get kind => _activeKind;
+
+  String get _wireTransportKey => dualStack ? 'auto' : _kindKey(_activeKind);
 
   @override
   Stream<List<PeerInfo>> get discoveredPeers => _peersController.stream;
@@ -66,6 +108,8 @@ class NativeTransportChannel implements LocalTransport {
 
   @override
   Stream<TransportStateEvent> get connectionEvents => _eventController.stream;
+
+  Stream<HostInfoEvent> get hostInfoEvents => _hostInfoController.stream;
 
   static Future<DeviceCapabilities> queryCapabilities() async {
     try {
@@ -78,6 +122,7 @@ class NativeTransportChannel implements LocalTransport {
         bluetoothEnabled: raw['bluetoothEnabled'] == true,
         locationEnabled: raw['locationEnabled'] == true,
         sdkInt: (raw['sdkInt'] as num?)?.toInt() ?? 0,
+        btName: raw['btName'] as String? ?? '',
       );
     } on MissingPluginException {
       return DeviceCapabilities.unknown;
@@ -172,6 +217,7 @@ class NativeTransportChannel implements LocalTransport {
   }
 
   Future<void> switchTransport(TransportKind next) async {
+    dualStack = false;
     if (_activeKind == next) return;
     await stop();
     _activeKind = next;
@@ -191,6 +237,27 @@ class NativeTransportChannel implements LocalTransport {
     });
   }
 
+  /// Starts both Wi-Fi Direct and Bluetooth host servers whenever enabled.
+  Future<HostDualResult> hostDual({
+    String roomCode = '',
+    String hostName = 'Host',
+    int port = 45678,
+  }) async {
+    dualStack = true;
+    final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('hostDual', {
+      'roomCode': roomCode,
+      'hostName': hostName,
+      'port': port,
+    });
+    return HostDualResult(
+      wifiDirect: raw?['wifiDirect'] == true,
+      bluetooth: raw?['bluetooth'] == true,
+      wifiError: raw?['wifiError'] as String?,
+      btError: raw?['btError'] as String?,
+      btName: raw?['btName'] as String? ?? '',
+    );
+  }
+
   @override
   Future<void> startDiscovery() async {
     await _channel.invokeMethod('startDiscovery', {
@@ -198,8 +265,7 @@ class NativeTransportChannel implements LocalTransport {
     });
   }
 
-  /// Tries Wi-Fi Direct first and falls back to Bluetooth Classic RFCOMM if
-  /// Wi-Fi Direct is unavailable or fails to start.
+  /// Tries preferred transport first and falls back to the other if unavailable.
   Future<TransportKind> startDiscoveryWithFallback() async {
     final caps = await queryCapabilities();
     final order = _activeKind == TransportKind.bluetooth
@@ -208,7 +274,7 @@ class NativeTransportChannel implements LocalTransport {
 
     for (final candidate in order) {
       final supported = candidate == TransportKind.wifiDirect
-          ? caps.wifiDirectAvailable
+          ? (caps.wifiDirectAvailable && caps.wifiEnabled)
           : (caps.bluetoothAvailable && caps.bluetoothEnabled);
       if (!supported) continue;
       try {
@@ -219,21 +285,39 @@ class NativeTransportChannel implements LocalTransport {
         continue;
       }
     }
-    throw StateError('No supported offline wireless transport is currently enabled.');
+    throw StateError('Turn on Wi-Fi or Bluetooth to find nearby hosts.');
   }
 
   @override
   Future<void> connect(String peerId) async {
+    dualStack = false;
     await _channel.invokeMethod('connect', {
       'transport': _kindKey(_activeKind),
       'peerId': peerId,
     });
   }
 
+  /// Connects directly to a host's Wi-Fi Direct group using QR credentials.
+  Future<void> connectDirect({
+    required String ssid,
+    required String psk,
+    String hostIp = '192.168.49.1',
+    int port = 45678,
+  }) async {
+    dualStack = false;
+    _activeKind = TransportKind.wifiDirect;
+    await _channel.invokeMethod('connectDirect', {
+      'ssid': ssid,
+      'psk': psk,
+      'hostIp': hostIp,
+      'port': port,
+    });
+  }
+
   @override
   Future<void> sendTo(String peerId, List<int> bytes) async {
     await _channel.invokeMethod('send', {
-      'transport': _kindKey(_activeKind),
+      'transport': _wireTransportKey,
       'peerId': peerId,
       'bytes': Uint8List.fromList(bytes),
     });
@@ -242,7 +326,7 @@ class NativeTransportChannel implements LocalTransport {
   @override
   Future<void> broadcast(List<int> bytes) async {
     await _channel.invokeMethod('broadcast', {
-      'transport': _kindKey(_activeKind),
+      'transport': _wireTransportKey,
       'bytes': Uint8List.fromList(bytes),
     });
   }
@@ -270,10 +354,21 @@ class NativeTransportChannel implements LocalTransport {
                   m['name'] as String? ?? 'Unknown device',
                   transport: _parseKind(m['transport'] as String?),
                   connected: m['connected'] == true,
+                  isImposterHost: m['isImposterHost'] == true,
+                  roomCode: m['roomCode'] as String? ?? '',
                 ))
             .where((p) => p.id.isNotEmpty)
             .toList();
         _peersController.add(peers);
+        break;
+      case 'host_info':
+        _hostInfoController.add(HostInfoEvent(
+          ssid: event['ssid'] as String? ?? '',
+          psk: event['psk'] as String? ?? '',
+          hostIp: event['ip'] as String? ?? '',
+          port: (event['port'] as num?)?.toInt() ?? 45678,
+          btName: event['btName'] as String? ?? '',
+        ));
         break;
       case 'data':
         final peerId = event['peerId'] as String? ?? '';
@@ -313,5 +408,6 @@ class NativeTransportChannel implements LocalTransport {
     await _peersController.close();
     await _packetsController.close();
     await _eventController.close();
+    await _hostInfoController.close();
   }
 }

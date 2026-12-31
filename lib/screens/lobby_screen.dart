@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../game/game_engine.dart';
 import '../models/game_config.dart';
@@ -24,6 +25,7 @@ class LobbyScreen extends StatefulWidget {
     required this.isHost,
     this.passAndPlay = false,
     this.hostPeerId,
+    this.directConnect = false,
     this.existingTransport,
   });
 
@@ -33,22 +35,34 @@ class LobbyScreen extends StatefulWidget {
   final bool isHost;
   final bool passAndPlay;
   final String? hostPeerId;
+  final bool directConnect;
   final LocalTransport? existingTransport;
 
   @override
   State<LobbyScreen> createState() => _LobbyScreenState();
 }
 
-class _LobbyScreenState extends State<LobbyScreen> {
+class _LobbyScreenState extends State<LobbyScreen> with WidgetsBindingObserver {
   final List<Player> _localPlayers = [];
   SessionController? _session;
   LocalTransport? _transport;
+  StreamSubscription<HostInfoEvent>? _hostInfoSub;
+  late RoomInvite _liveInvite;
+  DeviceCapabilities _caps = DeviceCapabilities.unknown;
+
   bool _navigatedToGame = false;
+  bool _wifiHostReady = false;
+  bool _btHostReady = false;
+  bool _hostAttemptInFlight = false;
+  bool _pendingRetryOnResume = false;
+  bool _hasError = false;
   String? _statusNote;
 
   @override
   void initState() {
     super.initState();
+    _liveInvite = widget.invite;
+    WidgetsBinding.instance.addObserver(this);
     if (widget.passAndPlay) {
       _localPlayers.addAll([
         widget.localPlayer.copyWith(isHost: true, ready: true),
@@ -60,13 +74,58 @@ class _LobbyScreenState extends State<LobbyScreen> {
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.passAndPlay || state != AppLifecycleState.resumed) return;
+    if (_pendingRetryOnResume || (widget.isHost && (!_wifiHostReady && !_btHostReady))) {
+      _pendingRetryOnResume = false;
+      unawaited(_retryNetworkAction());
+    } else {
+      unawaited(_refreshCaps());
+    }
+  }
+
+  Future<void> _refreshCaps() async {
+    final caps = await NativeTransportChannel.queryCapabilities();
+    if (!mounted) return;
+    setState(() {
+      _caps = caps;
+      if (widget.isHost && caps.btName.isNotEmpty && _liveInvite.btName != caps.btName) {
+        _liveInvite = _liveInvite.copyWith(btName: caps.btName);
+      }
+    });
+  }
+
+  String _friendlyError(Object e) {
+    if (e is PlatformException) {
+      return e.message?.isNotEmpty == true ? e.message! : (e.code);
+    }
+    return e.toString().replaceFirst('Exception: ', '').replaceFirst('StateError: ', '');
+  }
+
   Future<void> _initNetworkSession() async {
+    final isDual = widget.isHost && widget.invite.transport == 'auto';
     final preferred = widget.invite.transport == 'bluetooth'
         ? TransportKind.bluetooth
         : TransportKind.wifiDirect;
     final transport = widget.existingTransport ??
-        NativeTransportChannel(preferredKind: preferred);
+        NativeTransportChannel(preferredKind: preferred, dualStack: isDual);
     _transport = transport;
+
+    if (transport is NativeTransportChannel) {
+      _hostInfoSub = transport.hostInfoEvents.listen((info) {
+        if (!mounted) return;
+        setState(() {
+          _liveInvite = _liveInvite.copyWith(
+            ssid: info.ssid.isNotEmpty ? info.ssid : _liveInvite.ssid,
+            psk: info.psk.isNotEmpty ? info.psk : _liveInvite.psk,
+            hostIp: info.hostIp.isNotEmpty ? info.hostIp : _liveInvite.hostIp,
+            port: info.port > 0 ? info.port : _liveInvite.port,
+            btName: info.btName.isNotEmpty ? info.btName : _liveInvite.btName,
+          );
+        });
+      });
+    }
 
     final session = SessionController(
       transport: transport,
@@ -79,31 +138,161 @@ class _LobbyScreenState extends State<LobbyScreen> {
     _session = session;
     session.addListener(_onSessionChanged);
 
+    await _startOrJoinSession();
+  }
+
+  Future<void> _startOrJoinSession() async {
+    if (_hostAttemptInFlight) return;
+    _hostAttemptInFlight = true;
     try {
       await NativeTransportChannel.requestAllPermissions();
       final caps = await NativeTransportChannel.queryCapabilities();
-      if (preferred == TransportKind.bluetooth) {
-        await NativeTransportChannel.ensureBluetoothEnabled(discoverable: widget.isHost);
-      } else if (!caps.wifiEnabled && caps.wifiDirectAvailable) {
-        if (mounted) setState(() => _statusNote = 'Please turn on Wi-Fi to connect nearby...');
-        await NativeTransportChannel.openWifiPanel();
-      }
-      if (caps.sdkInt > 0 && caps.sdkInt <= 32 && !caps.locationEnabled) {
-        await NativeTransportChannel.openLocationSettings();
+      if (mounted) {
+        setState(() {
+          _caps = caps;
+          _hasError = false;
+          if (widget.isHost && caps.btName.isNotEmpty && _liveInvite.btName.isEmpty) {
+            _liveInvite = _liveInvite.copyWith(btName: caps.btName);
+          }
+        });
       }
 
       if (widget.isHost) {
-        await session.startHosting();
-        if (mounted) {
-          setState(() => _statusNote = session.connectionStatus);
-        }
-      } else if (widget.hostPeerId != null) {
-        if (mounted) setState(() => _statusNote = 'Connecting to host...');
-        await session.joinHost(widget.hostPeerId!);
+        await _startHostWithCaps(caps);
+      } else {
+        await _startGuestJoin(caps);
       }
     } catch (e) {
-      if (mounted) setState(() => _statusNote = 'Connection error: $e');
+      if (mounted) {
+        setState(() {
+          _hasError = true;
+          _statusNote = _friendlyError(e);
+        });
+      }
+    } finally {
+      _hostAttemptInFlight = false;
     }
+  }
+
+  Future<void> _startHostWithCaps(DeviceCapabilities caps) async {
+    final session = _session;
+    final transport = _transport;
+    if (session == null || transport == null) return;
+
+    final mode = widget.invite.transport;
+    if (mode == 'auto' && transport is NativeTransportChannel) {
+      if (!caps.wifiEnabled && !caps.bluetoothEnabled) {
+        _pendingRetryOnResume = true;
+        setState(() {
+          _hasError = true;
+          _statusNote = 'Turn on Wi-Fi (recommended) or Bluetooth so friends can scan and join.';
+        });
+        return;
+      }
+      final res = await transport.hostDual(
+        roomCode: widget.invite.roomCode,
+        hostName: widget.localPlayer.name,
+        port: widget.invite.port,
+      );
+      if (!mounted) return;
+      setState(() {
+        _wifiHostReady = res.wifiDirect;
+        _btHostReady = res.bluetooth;
+        if (res.btName.isNotEmpty) {
+          _liveInvite = _liveInvite.copyWith(btName: res.btName);
+        }
+        _hasError = !res.anyReady;
+        if (res.wifiDirect && res.bluetooth) {
+          _statusNote = 'Ready on Wi-Fi Direct & Bluetooth! Friends can scan the QR below.';
+        } else if (res.wifiDirect) {
+          _statusNote = 'Ready on Wi-Fi Direct! Friends can scan the QR below.';
+        } else if (res.bluetooth) {
+          _statusNote = 'Ready on Bluetooth! Turn on Wi-Fi too for instant QR auto-join.';
+        } else {
+          _pendingRetryOnResume = true;
+          _statusNote = res.wifiError ?? res.btError ?? 'Turn on Wi-Fi or Bluetooth to host.';
+        }
+      });
+      session.setConnectionStatus(_statusNote ?? 'Hosting');
+      return;
+    }
+
+    if (mode == 'bluetooth') {
+      if (!caps.bluetoothEnabled && caps.bluetoothAvailable) {
+        _pendingRetryOnResume = true;
+        setState(() {
+          _hasError = true;
+          _statusNote = 'Bluetooth is off. Tap "Turn on BT" below to start hosting.';
+        });
+        await NativeTransportChannel.ensureBluetoothEnabled(discoverable: true);
+        return;
+      }
+    } else if (!caps.wifiEnabled && caps.wifiDirectAvailable) {
+      _pendingRetryOnResume = true;
+      setState(() {
+        _hasError = true;
+        _statusNote = 'Wi-Fi is turned off. Tap "Turn on Wi-Fi" below — lobby will auto-start when you return.';
+      });
+      return;
+    }
+
+    await session.startHosting();
+    if (!mounted) return;
+    setState(() {
+      if (mode == 'bluetooth') {
+        _btHostReady = true;
+      } else {
+        _wifiHostReady = true;
+      }
+      _hasError = false;
+      _statusNote = 'Ready! Ask friends to scan the QR code below.';
+    });
+  }
+
+  Future<void> _startGuestJoin(DeviceCapabilities caps) async {
+    final session = _session;
+    final transport = _transport;
+    if (session == null || transport == null) return;
+
+    if (widget.directConnect && widget.invite.hasDirectWifi && transport is NativeTransportChannel) {
+      if (!caps.wifiEnabled) {
+        _pendingRetryOnResume = true;
+        setState(() {
+          _hasError = true;
+          _statusNote = 'Turn on Wi-Fi so we can auto-join ${widget.invite.hostName}\'s lobby.';
+        });
+        return;
+      }
+      setState(() {
+        _hasError = false;
+        _statusNote = 'Tap "Connect" on the Wi-Fi popup to join ${widget.invite.hostName}...';
+      });
+      await session.joinHostDirect(
+        ssid: widget.invite.ssid,
+        psk: widget.invite.psk,
+        hostIp: widget.invite.hostIp.isNotEmpty ? widget.invite.hostIp : '192.168.49.1',
+        port: widget.invite.port,
+        connectAction: () => transport.connectDirect(
+          ssid: widget.invite.ssid,
+          psk: widget.invite.psk,
+          hostIp: widget.invite.hostIp.isNotEmpty ? widget.invite.hostIp : '192.168.49.1',
+          port: widget.invite.port,
+        ),
+      );
+      return;
+    }
+
+    if (widget.hostPeerId != null) {
+      setState(() {
+        _hasError = false;
+        _statusNote = 'Connecting to ${widget.invite.hostName}...';
+      });
+      await session.joinHost(widget.hostPeerId!);
+    }
+  }
+
+  Future<void> _retryNetworkAction() async {
+    await _startOrJoinSession();
   }
 
   void _onSessionChanged() {
@@ -119,7 +308,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
             players: session.players,
             config: session.config,
             session: session,
-            hostPeerId: widget.hostPeerId,
+            hostPeerId: widget.directConnect ? 'host' : widget.hostPeerId,
           ),
         ),
       ).then((_) {
@@ -127,12 +316,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
       });
     }
     setState(() {
+      if (session.isConnectedToHost && !widget.isHost) {
+        _hasError = false;
+      }
       _statusNote = session.connectionStatus;
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _hostInfoSub?.cancel();
     _session?.removeListener(_onSessionChanged);
     _session?.dispose();
     if (widget.existingTransport == null && _transport is NativeTransportChannel) {
@@ -192,13 +386,22 @@ class _LobbyScreenState extends State<LobbyScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('SCAN TO JOIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+              const Text('SCAN TO AUTO-JOIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
               const SizedBox(height: 12),
-              QrImageView(data: widget.invite.encode(), size: 200),
+              QrImageView(data: _liveInvite.encode(), size: 220),
               const SizedBox(height: 8),
               Text(
-                widget.invite.roomCode,
+                _liveInvite.roomCode,
                 style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 4),
+              ),
+              const SizedBox(height: 6),
+              BadgePill(
+                label: _liveInvite.hasDirectWifi
+                    ? 'DIRECT WI-FI QR READY'
+                    : (_btHostReady ? 'BLUETOOTH HOST READY' : 'WAITING FOR WI-FI...'),
+                color: _liveInvite.hasDirectWifi
+                    ? CartoonTheme.mintSoft
+                    : (_btHostReady ? CartoonTheme.skySoft : CartoonTheme.yellowSoft),
               ),
               const SizedBox(height: 12),
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('CLOSE')),
@@ -207,6 +410,178 @@ class _LobbyScreenState extends State<LobbyScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildStatusCard() {
+    final showWifiBtn = !_caps.wifiEnabled &&
+        widget.invite.transport != 'bluetooth' &&
+        !_wifiHostReady &&
+        !(_session?.isConnectedToHost == true && !widget.isHost);
+    final showBtBtn = !_caps.bluetoothEnabled &&
+        (widget.invite.transport == 'bluetooth' || widget.invite.transport == 'auto') &&
+        !_btHostReady &&
+        !(_session?.isConnectedToHost == true && !widget.isHost);
+    final showRetry = _hasError ||
+        (widget.isHost && !_wifiHostReady && !_btHostReady) ||
+        (!widget.isHost && _session?.isConnectedToHost == false && _hasError);
+
+    final bg = _hasError
+        ? CartoonTheme.orangeSoft
+        : ((_wifiHostReady || _btHostReady || (_session?.isConnectedToHost == true && !widget.isHost))
+            ? CartoonTheme.mintSoft
+            : CartoonTheme.yellowSoft);
+
+    return CartoonCard(
+      color: bg,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                _hasError ? Icons.wifi_off_rounded : Icons.wifi_tethering_rounded,
+                size: 18,
+                color: CartoonTheme.ink,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _statusNote!,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          if (showWifiBtn || showBtBtn || showRetry) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (showWifiBtn)
+                  FilledButton.icon(
+                    onPressed: () async {
+                      _pendingRetryOnResume = true;
+                      await NativeTransportChannel.openWifiPanel();
+                    },
+                    icon: const Icon(Icons.wifi_rounded, size: 16),
+                    label: const Text('TURN ON WI-FI', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900)),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: CartoonTheme.ink,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      minimumSize: Size.zero,
+                    ),
+                  ),
+                if (showBtBtn)
+                  FilledButton.icon(
+                    onPressed: () async {
+                      _pendingRetryOnResume = true;
+                      await NativeTransportChannel.ensureBluetoothEnabled(discoverable: widget.isHost);
+                    },
+                    icon: const Icon(Icons.bluetooth_rounded, size: 16),
+                    label: const Text('TURN ON BT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900)),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: CartoonTheme.purple,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      minimumSize: Size.zero,
+                    ),
+                  ),
+                if (showRetry)
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(_retryNetworkAction()),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('RETRY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: CartoonTheme.ink,
+                      side: const BorderSide(color: CartoonTheme.ink, width: 1.5),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      minimumSize: Size.zero,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHostQrCard() {
+    return GestureDetector(
+      onTap: _showQrModal,
+      child: CartoonCard(
+        padding: const EdgeInsets.all(12),
+        color: CartoonTheme.surface,
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: CartoonTheme.ink, width: 1.5),
+              ),
+              child: QrImageView(
+                data: _liveInvite.encode(),
+                size: 86,
+                padding: EdgeInsets.zero,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ROOM ${_liveInvite.roomCode}',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1.2),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _liveInvite.hasDirectWifi
+                        ? 'Guests scan this QR to auto-connect to your lobby.'
+                        : 'Tap QR to enlarge. Enable Wi-Fi for instant auto-join.',
+                    style: const TextStyle(fontSize: 12, color: CartoonTheme.mutedInk, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (_wifiHostReady)
+                        BadgePill(
+                          label: _liveInvite.hasDirectWifi ? 'QR AUTO-JOIN ON' : 'WI-FI READY',
+                          color: CartoonTheme.mintSoft,
+                          icon: Icons.wifi_rounded,
+                        ),
+                      if (_btHostReady)
+                        const BadgePill(
+                          label: 'BT READY',
+                          color: CartoonTheme.skySoft,
+                          icon: Icons.bluetooth_rounded,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _transportPillLabel() {
+    if (widget.passAndPlay) return 'PASS & PLAY';
+    if (widget.invite.transport == 'auto') {
+      if (_wifiHostReady && _btHostReady) return 'WI-FI + BT';
+      if (_wifiHostReady) return 'WI-FI DIRECT';
+      if (_btHostReady) return 'BLUETOOTH';
+      return 'AUTO';
+    }
+    return widget.invite.transport == 'bluetooth' ? 'BLUETOOTH' : 'WI-FI DIRECT';
   }
 
   @override
@@ -218,10 +593,10 @@ class _LobbyScreenState extends State<LobbyScreen> {
       appBar: AppBar(
         title: Text('Lobby • ${widget.invite.roomCode}'),
         actions: [
-          if (!widget.passAndPlay)
+          if (!widget.passAndPlay && widget.isHost)
             IconButton(
               icon: const Icon(Icons.qr_code_2_rounded),
-              tooltip: 'Show room QR',
+              tooltip: 'Enlarge room QR',
               onPressed: _showQrModal,
             ),
         ],
@@ -229,130 +604,146 @@ class _LobbyScreenState extends State<LobbyScreen> {
       body: SafeArea(
         top: false,
         child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    '${players.length}/${widget.config.maxPlayers} PLAYERS',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                BadgePill(
-                  label: widget.passAndPlay
-                      ? 'PASS & PLAY'
-                      : (widget.invite.transport == 'bluetooth' ? 'BLUETOOTH' : 'WI-FI DIRECT'),
-                  color: widget.passAndPlay ? CartoonTheme.mintSoft : CartoonTheme.purpleSoft,
-                ),
-              ],
-            ),
-            if (_statusNote != null) ...[
-              const SizedBox(height: 8),
-              BadgePill(label: _statusNote!, color: CartoonTheme.yellowSoft),
-            ],
-            const SizedBox(height: 12),
-            Expanded(
-              child: ListView.builder(
-                itemCount: players.length,
-                itemBuilder: (context, idx) {
-                  final p = players[idx];
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: CartoonCard(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      child: Row(
-                        children: [
-                          Text(p.avatar, style: const TextStyle(fontSize: 30)),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(p.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
-                                Text(
-                                  p.connected ? 'Connected' : 'Reconnecting...',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: p.connected ? CartoonTheme.mint : CartoonTheme.coral,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (p.isHost)
-                            const BadgePill(label: 'HOST', color: CartoonTheme.yellowSoft)
-                          else if (widget.passAndPlay && idx > 0)
-                            IconButton(
-                              icon: const Icon(Icons.close_rounded, color: CartoonTheme.coral),
-                              onPressed: () => setState(() => _localPlayers.removeAt(idx)),
-                            )
-                          else
-                            Icon(
-                              p.connected ? Icons.check_circle_rounded : Icons.wifi_find_rounded,
-                              color: p.connected ? CartoonTheme.mint : CartoonTheme.orange,
-                            ),
-                        ],
-                      ),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${players.length}/${widget.config.maxPlayers} PLAYERS',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
                     ),
-                  );
-                },
+                  ),
+                  const SizedBox(width: 8),
+                  BadgePill(
+                    label: _transportPillLabel(),
+                    color: widget.passAndPlay ? CartoonTheme.mintSoft : CartoonTheme.purpleSoft,
+                  ),
+                ],
               ),
-            ),
-            if (widget.passAndPlay && players.length < widget.config.maxPlayers) ...[
-              GameButton(
-                label: 'ADD PLAYER',
-                icon: Icons.person_add_rounded,
-                color: CartoonTheme.sky,
-                textColor: CartoonTheme.ink,
-                height: 52,
-                onTap: _addPassAndPlayPlayer,
-              ),
+              if (!widget.passAndPlay && _statusNote != null) ...[
+                const SizedBox(height: 8),
+                _buildStatusCard(),
+              ],
+              if (!widget.passAndPlay && widget.isHost && players.length < 3) ...[
+                const SizedBox(height: 10),
+                _buildHostQrCard(),
+              ],
               const SizedBox(height: 12),
-            ],
-            if (widget.isHost)
-              GameButton(
-                label: players.length < 3 ? 'NEED AT LEAST 3 PLAYERS' : 'START GAME',
-                icon: Icons.play_arrow_rounded,
-                color: CartoonTheme.purple,
-                onTap: canStart
-                    ? () {
-                        if (widget.passAndPlay) {
-                          final roles = GameEngine().deal(_localPlayers, widget.config);
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => RoleScreen(
-                                players: List.of(_localPlayers),
-                                config: widget.config,
-                                passAndPlayRoles: roles,
+              Expanded(
+                child: players.isEmpty && !widget.isHost
+                    ? const Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircularProgressIndicator(color: CartoonTheme.purple),
+                            SizedBox(height: 12),
+                            Text(
+                              'Joining host lobby...',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ],
+                        ),
+                      )
+                    : ListView.builder(
+                        itemCount: players.length,
+                        itemBuilder: (context, idx) {
+                          final p = players[idx];
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: CartoonCard(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              child: Row(
+                                children: [
+                                  Text(p.avatar, style: const TextStyle(fontSize: 30)),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(p.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                                        Text(
+                                          p.connected ? 'Connected' : 'Reconnecting...',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: p.connected ? CartoonTheme.mint : CartoonTheme.coral,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (p.isHost)
+                                    const BadgePill(label: 'HOST', color: CartoonTheme.yellowSoft)
+                                  else if (widget.passAndPlay && idx > 0)
+                                    IconButton(
+                                      icon: const Icon(Icons.close_rounded, color: CartoonTheme.coral),
+                                      onPressed: () => setState(() => _localPlayers.removeAt(idx)),
+                                    )
+                                  else
+                                    Icon(
+                                      p.connected ? Icons.check_circle_rounded : Icons.wifi_find_rounded,
+                                      color: p.connected ? CartoonTheme.mint : CartoonTheme.orange,
+                                    ),
+                                ],
                               ),
                             ),
                           );
-                        } else {
-                          unawaited(_session?.startGame());
-                        }
-                      }
-                    : null,
-              )
-            else
-              const GameButton(
-                label: 'WAITING FOR HOST TO START...',
-                icon: Icons.hourglass_top_rounded,
-                color: CartoonTheme.yellow,
-                textColor: CartoonTheme.ink,
-                onTap: null,
+                        },
+                      ),
               ),
-          ],
+              if (widget.passAndPlay && players.length < widget.config.maxPlayers) ...[
+                GameButton(
+                  label: 'ADD PLAYER',
+                  icon: Icons.person_add_rounded,
+                  color: CartoonTheme.sky,
+                  textColor: CartoonTheme.ink,
+                  height: 52,
+                  onTap: _addPassAndPlayPlayer,
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (widget.isHost)
+                GameButton(
+                  label: players.length < 3 ? 'NEED AT LEAST 3 PLAYERS' : 'START GAME',
+                  icon: Icons.play_arrow_rounded,
+                  color: CartoonTheme.purple,
+                  onTap: canStart
+                      ? () {
+                          if (widget.passAndPlay) {
+                            final roles = GameEngine().deal(_localPlayers, widget.config);
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => RoleScreen(
+                                  players: List.of(_localPlayers),
+                                  config: widget.config,
+                                  passAndPlayRoles: roles,
+                                ),
+                              ),
+                            );
+                          } else {
+                            unawaited(_session?.startGame());
+                          }
+                        }
+                      : null,
+                )
+              else
+                const GameButton(
+                  label: 'WAITING FOR HOST TO START...',
+                  icon: Icons.hourglass_top_rounded,
+                  color: CartoonTheme.yellow,
+                  textColor: CartoonTheme.ink,
+                  onTap: null,
+                ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
