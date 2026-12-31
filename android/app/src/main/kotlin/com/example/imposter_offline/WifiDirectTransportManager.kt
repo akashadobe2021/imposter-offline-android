@@ -528,17 +528,21 @@ class WifiDirectTransportManager(
             clientSocket = null
             hostPeerSockets.values.forEach { runCatching { it.close() } }
             hostPeerSockets.clear()
-            if (manager != null && channel != null) {
-                if (activeServiceInfo != null) {
-                    runCatching { manager.removeLocalService(channel!!, activeServiceInfo!!, null) }
+            val mgr = manager
+            val ch = channel
+            if (mgr != null && ch != null) {
+                val svc = activeServiceInfo
+                if (svc != null) {
+                    runCatching { mgr.removeLocalService(ch, svc, null) }
                     activeServiceInfo = null
                 }
-                if (activeServiceRequest != null) {
-                    runCatching { manager.removeServiceRequest(channel!!, activeServiceRequest!!, null) }
+                val req = activeServiceRequest
+                if (req != null) {
+                    runCatching { mgr.removeServiceRequest(ch, req, null) }
                     activeServiceRequest = null
                 }
                 if (isHost) {
-                    runCatching { manager.removeGroup(channel!!, null) }
+                    runCatching { mgr.removeGroup(ch, null) }
                 }
             }
             if (receiverRegistered) {
