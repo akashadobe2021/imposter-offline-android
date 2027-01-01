@@ -63,14 +63,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value: _settings.soundAndHaptics,
                     onChanged: (v) => _settings.soundAndHaptics = v,
                   ),
-                  const Divider(height: 18),
-                  const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.fullscreen_rounded, color: CartoonTheme.mint),
-                    title: Text('Auto-Hide Nav Bar', style: TextStyle(fontWeight: FontWeight.w900)),
-                    subtitle: Text('Bottom buttons stay hidden during play. Swipe up anytime to peek.'),
-                    trailing: BadgePill(label: 'ON', color: CartoonTheme.mintSoft),
-                  ),
                 ],
               ),
             ),
@@ -215,7 +207,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 4),
                   const BadgePill(
-                    label: 'VERSION 1.1.1',
+                    label: 'VERSION 1.1.2',
                     color: CartoonTheme.surface,
                   ),
                   const SizedBox(height: 14),
