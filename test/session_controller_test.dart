@@ -120,4 +120,279 @@ void main() {
       c.dispose();
     }
   });
+
+  test('blocks seat hijacking, ballot spoofing, readyToggle spoofing, and late joins', () async {
+    final hub = LoopbackHub();
+    final secret = RoomInvite.newSecret();
+    const roomCode = 'SEC999';
+    const config = GameConfig(maxPlayers: 4, imposters: 1, category: 'Everyday');
+
+    final hostNode = hub.createNode('host', 'Host', isHost: true);
+    final host = SessionController(
+      transport: hostNode,
+      localPlayer: Player(id: 'host', name: 'Host', isHost: true),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: true,
+      config: config,
+    );
+    await host.startHosting();
+
+    final aliceNode = hub.createNode('alice', 'Alice');
+    final alice = SessionController(
+      transport: aliceNode,
+      localPlayer: Player(id: 'alice', name: 'Alice'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await alice.joinHost('host');
+
+    final bobNode = hub.createNode('bob', 'Bob');
+    final bob = SessionController(
+      transport: bobNode,
+      localPlayer: Player(id: 'bob', name: 'Bob'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await bob.joinHost('host');
+    await _pumpEventLoop();
+
+    // Attacker with the shared room secret tries to hijack Alice's seat via hello.
+    final malloryNode = hub.createNode('mallory', 'Mallory');
+    await malloryNode.connect('host');
+    final mallorySigner = MessageSigner(roomSecret: secret);
+    await malloryNode.sendTo(
+      'host',
+      FrameCodec.encode(mallorySigner.sign(senderId: 'alice', payload: {
+        'type': MessageType.hello,
+        'roomCode': roomCode,
+        'player': Player(id: 'alice', name: 'Hijacked').toJson(),
+      })),
+    );
+    await _pumpEventLoop();
+    expect(host.players.firstWhere((p) => p.id == 'alice').name, 'Alice');
+    expect(host.rejectedSecurityEvents, greaterThan(0));
+
+    // Bob tries to toggle Alice's ready state using Bob's socket.
+    final bobSigner = MessageSigner(roomSecret: secret);
+    await bobNode.sendTo(
+      'host',
+      FrameCodec.encode(bobSigner.sign(senderId: 'alice', payload: {
+        'type': MessageType.readyToggle,
+        'playerId': 'alice',
+        'ready': true,
+      })),
+    );
+    await _pumpEventLoop();
+    expect(host.players.firstWhere((p) => p.id == 'alice').ready, isFalse);
+
+    // Start game -> check late join is rejected.
+    await host.startGame(seed: 12);
+    await _pumpEventLoop();
+    final charlieNode = hub.createNode('charlie', 'Charlie');
+    final charlie = SessionController(
+      transport: charlieNode,
+      localPlayer: Player(id: 'charlie', name: 'Charlie'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await charlie.joinHost('host');
+    await _pumpEventLoop();
+    expect(host.players.length, 3);
+    expect(charlie.lastError, contains('in progress'));
+
+    // Move to discussion -> verify startingPlayerId is synced to all peers.
+    await host.beginDiscussion();
+    await _pumpEventLoop();
+    expect(host.startingPlayerId, isNotNull);
+    expect(alice.startingPlayerId, host.startingPlayerId);
+    expect(bob.startingPlayerId, host.startingPlayerId);
+
+    // Move to voting -> Bob tries to spoof Alice's ballot on Bob's socket.
+    await host.beginVoting();
+    await _pumpEventLoop();
+    await bobNode.sendTo(
+      'host',
+      FrameCodec.encode(bobSigner.sign(senderId: 'alice', payload: {
+        'type': MessageType.voteSubmit,
+        'round': host.roundNumber,
+        'voterId': 'alice',
+        'targetId': 'host',
+      })),
+    );
+    await _pumpEventLoop();
+    expect(host.votesReceived, 0);
+    expect(host.pendingVoterIds, {'host', 'alice', 'bob'});
+
+    // Alice votes normally, Bob drops -> host uses forceEndVoting() to avoid deadlock.
+    await alice.submitVote('host', hostPeerId: 'host');
+    await _pumpEventLoop();
+    expect(host.pendingVoterIds, {'host', 'bob'});
+    expect(alice.pendingVoterIds, {'host', 'bob'});
+
+    await host.forceEndVoting();
+    await _pumpEventLoop();
+    expect(host.phase, GamePhase.results);
+    expect(alice.phase, GamePhase.results);
+    expect(bob.phase, GamePhase.results);
+    expect(host.lastOutcome, isNotNull);
+
+    host.dispose();
+    alice.dispose();
+    bob.dispose();
+    charlie.dispose();
+  });
+
+  test('supports fresh-signer reconnect after client restart and preserves hasVoted', () async {
+    final hub = LoopbackHub();
+    final secret = RoomInvite.newSecret();
+    const roomCode = 'RECON1';
+    const config = GameConfig(maxPlayers: 6, imposters: 1, timeLimitEnabled: false);
+
+    final hostNode = hub.createNode('host', 'Host', isHost: true);
+    final host = SessionController(
+      transport: hostNode,
+      localPlayer: Player(id: 'host', name: 'Host', isHost: true),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: true,
+      config: config,
+    );
+    await host.startHosting();
+
+    final p1Node = hub.createNode('p1', 'P1');
+    final p1 = SessionController(
+      transport: p1Node,
+      localPlayer: Player(id: 'p1', name: 'P1'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await p1.joinHost('host');
+
+    final p2Node = hub.createNode('p2', 'P2');
+    final p2 = SessionController(
+      transport: p2Node,
+      localPlayer: Player(id: 'p2', name: 'P2'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await p2.joinHost('host');
+    await _pumpEventLoop();
+
+    final savedToken = p1.reconnectToken!;
+    await host.startGame(seed: 7);
+    await _pumpEventLoop();
+    final p1Role = p1.myRole!;
+    await host.beginDiscussion();
+    await _pumpEventLoop();
+    await host.beginVoting();
+    await _pumpEventLoop();
+    await p1.submitVote('host', hostPeerId: 'host');
+    await _pumpEventLoop();
+
+    // Simulate full client app restart (new SessionController => fresh MessageSigner seq=1).
+    p1.dispose();
+    final restartedNode = hub.createNode('p1', 'P1');
+    final restartedSigner = MessageSigner(roomSecret: secret);
+    final restarted = SessionController(
+      transport: restartedNode,
+      localPlayer: Player(id: 'p1', name: 'P1'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await restartedNode.connect('host');
+    await restartedNode.sendTo(
+      'host',
+      FrameCodec.encode(restartedSigner.sign(senderId: 'p1', payload: {
+        'type': MessageType.reconnect,
+        'playerId': 'p1',
+        'reconnectToken': savedToken,
+        'roomCode': roomCode,
+      })),
+    );
+    await _pumpEventLoop();
+
+    expect(restarted.phase, GamePhase.voting);
+    expect(restarted.hasSubmittedVote, isTrue);
+    expect(restarted.myRole?.isImposter, p1Role.isImposter);
+    expect(restarted.myRole?.word, p1Role.word);
+    expect(restarted.votesReceived, 1);
+    expect(restarted.totalVoters, 3);
+
+    host.dispose();
+    p2.dispose();
+    restarted.dispose();
+  });
+
+  test('kickPlayer removes disconnected voter and unblocks voting completion', () async {
+    final hub = LoopbackHub();
+    final secret = RoomInvite.newSecret();
+    const roomCode = 'KICK01';
+    const config = GameConfig(maxPlayers: 6, imposters: 1);
+
+    final hostNode = hub.createNode('host', 'Host', isHost: true);
+    final host = SessionController(
+      transport: hostNode,
+      localPlayer: Player(id: 'host', name: 'Host', isHost: true),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: true,
+      config: config,
+    );
+    await host.startHosting();
+
+    final p1 = SessionController(
+      transport: hub.createNode('p1', 'P1'),
+      localPlayer: Player(id: 'p1', name: 'P1'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    final p2 = SessionController(
+      transport: hub.createNode('p2', 'P2'),
+      localPlayer: Player(id: 'p2', name: 'P2'),
+      roomCode: roomCode,
+      roomSecret: secret,
+      isHost: false,
+      config: config,
+    );
+    await p1.joinHost('host');
+    await p2.joinHost('host');
+    await _pumpEventLoop();
+
+    await host.startGame(seed: 3);
+    await _pumpEventLoop();
+    await host.beginDiscussion();
+    await _pumpEventLoop();
+    await host.beginVoting();
+    await _pumpEventLoop();
+
+    await host.submitVote('p1');
+    await p1.submitVote('host', hostPeerId: 'host');
+    await _pumpEventLoop();
+    expect(host.phase, GamePhase.voting);
+
+    // Kick disconnected p2 -> voting finishes automatically.
+    await host.kickPlayer('p2');
+    await _pumpEventLoop();
+    expect(host.players.length, 2);
+    expect(host.phase, GamePhase.results);
+
+    host.dispose();
+    p1.dispose();
+    p2.dispose();
+  });
 }

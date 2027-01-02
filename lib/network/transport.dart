@@ -80,7 +80,16 @@ class LoopbackHub {
         .map((n) => PeerInfo(n.nodeId, n.nodeName, transport: TransportKind.loopback, connected: n._connected))
         .toList();
     for (final node in _nodes.values) {
-      node._peerController.add(peers);
+      node._emitPeers(peers);
+    }
+  }
+
+  void _unregister(LoopbackTransport node) {
+    if (_nodes[node.nodeId] == node) {
+      _nodes.remove(node.nodeId);
+    }
+    if (_host == node) {
+      _host = null;
     }
   }
 
@@ -88,8 +97,8 @@ class LoopbackHub {
     final node = _nodes[nodeId];
     if (node == null) return;
     node._connected = false;
-    node._eventController.add(TransportStateEvent(state: 'disconnected', peerId: nodeId));
-    _host?._eventController.add(TransportStateEvent(state: 'peer_disconnected', peerId: nodeId));
+    node._emitEvent(TransportStateEvent(state: 'disconnected', peerId: nodeId));
+    _host?._emitEvent(TransportStateEvent(state: 'peer_disconnected', peerId: nodeId));
     _broadcastPeerList();
   }
 
@@ -97,8 +106,8 @@ class LoopbackHub {
     final node = _nodes[nodeId];
     if (node == null) return;
     node._connected = true;
-    node._eventController.add(TransportStateEvent(state: 'connected', peerId: _host?.nodeId ?? 'host'));
-    _host?._eventController.add(TransportStateEvent(state: 'peer_connected', peerId: nodeId));
+    node._emitEvent(TransportStateEvent(state: 'connected', peerId: _host?.nodeId ?? 'host'));
+    _host?._emitEvent(TransportStateEvent(state: 'peer_connected', peerId: nodeId));
     _broadcastPeerList();
   }
 }
@@ -116,6 +125,18 @@ class LoopbackTransport implements LocalTransport {
   final _packetController = StreamController<IncomingPacket>.broadcast();
   final _eventController = StreamController<TransportStateEvent>.broadcast();
 
+  void _emitPeers(List<PeerInfo> peers) {
+    if (!_peerController.isClosed) _peerController.add(peers);
+  }
+
+  void _emitPacket(IncomingPacket packet) {
+    if (!_packetController.isClosed) _packetController.add(packet);
+  }
+
+  void _emitEvent(TransportStateEvent event) {
+    if (!_eventController.isClosed) _eventController.add(event);
+  }
+
   @override
   TransportKind get kind => TransportKind.loopback;
 
@@ -131,7 +152,7 @@ class LoopbackTransport implements LocalTransport {
   @override
   Future<void> host({String roomCode = '', String hostName = '', int port = 45678}) async {
     _connected = true;
-    _eventController.add(const TransportStateEvent(state: 'hosting', transport: TransportKind.loopback));
+    _emitEvent(const TransportStateEvent(state: 'hosting', transport: TransportKind.loopback));
     _hub._broadcastPeerList();
   }
 
@@ -147,8 +168,8 @@ class LoopbackTransport implements LocalTransport {
       throw StateError('Peer $peerId not found on loopback hub.');
     }
     _connected = true;
-    _eventController.add(TransportStateEvent(state: 'connected', peerId: peerId, transport: TransportKind.loopback));
-    target._eventController.add(TransportStateEvent(state: 'peer_connected', peerId: nodeId, transport: TransportKind.loopback));
+    _emitEvent(TransportStateEvent(state: 'connected', peerId: peerId, transport: TransportKind.loopback));
+    target._emitEvent(TransportStateEvent(state: 'peer_connected', peerId: nodeId, transport: TransportKind.loopback));
     _hub._broadcastPeerList();
   }
 
@@ -161,7 +182,7 @@ class LoopbackTransport implements LocalTransport {
     if (target == null || !target._connected) {
       throw StateError('Target $peerId is unreachable.');
     }
-    target._packetController.add(IncomingPacket(peerId: nodeId, bytes: bytes));
+    target._emitPacket(IncomingPacket(peerId: nodeId, bytes: bytes));
   }
 
   @override
@@ -171,18 +192,20 @@ class LoopbackTransport implements LocalTransport {
     }
     for (final entry in _hub._nodes.entries) {
       if (entry.key == nodeId || !entry.value._connected) continue;
-      entry.value._packetController.add(IncomingPacket(peerId: nodeId, bytes: bytes));
+      entry.value._emitPacket(IncomingPacket(peerId: nodeId, bytes: bytes));
     }
   }
 
   @override
   Future<void> stop() async {
     _connected = false;
-    _eventController.add(TransportStateEvent(state: 'stopped', peerId: nodeId));
+    _emitEvent(TransportStateEvent(state: 'stopped', peerId: nodeId));
     _hub._broadcastPeerList();
   }
 
   Future<void> dispose() async {
+    _connected = false;
+    _hub._unregister(this);
     await _peerController.close();
     await _packetController.close();
     await _eventController.close();

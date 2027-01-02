@@ -3,6 +3,7 @@
 
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS devices (
   device_record_id TEXT PRIMARY KEY,
@@ -34,7 +35,8 @@ CREATE TABLE IF NOT EXISTS installations (
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL,
   app_version TEXT NOT NULL,
-  distribution_channel TEXT NOT NULL DEFAULT 'unknown',
+  distribution_channel TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (distribution_channel IN ('google_play', 'direct_apk', 'other_store', 'unknown')),
   is_reinstall INTEGER NOT NULL DEFAULT 0 CHECK (is_reinstall IN (0, 1))
 );
 
@@ -77,3 +79,5 @@ CREATE INDEX IF NOT EXISTS idx_devices_app_version ON devices(app_version);
 CREATE INDEX IF NOT EXISTS idx_installations_device_id ON installations(device_record_id);
 CREATE INDEX IF NOT EXISTS idx_activity_daily_date ON device_activity_daily(activity_date);
 CREATE INDEX IF NOT EXISTS idx_identity_events_type ON identity_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_identity_events_device_created ON identity_events(device_record_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_nonces_expires_at ON nonces(expires_at);

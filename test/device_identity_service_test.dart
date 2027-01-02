@@ -191,4 +191,116 @@ void main() {
     expect(DeviceIdentityService.computeBackoff(20).inSeconds, 6 * 3600);
     expect(DeviceIdentityService.computeBackoff(1, retryAfterSeconds: 99999).inSeconds, 6 * 3600);
   });
+
+  test('updates lastSnapshot on success, pauses non-429 4xx, and handles invalid 200 JSON', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+
+    var mode = 'ok';
+    server.listen((req) async {
+      await req.drain<void>();
+      if (mode == 'ok') {
+        req.response.statusCode = 200;
+        req.response.write(jsonEncode({
+          'device_record_id': 'dev-abc',
+          'status': 'updated',
+        }));
+      } else if (mode == '401') {
+        req.response.statusCode = 401;
+        req.response.write(jsonEncode({'error': 'bad key'}));
+      } else if (mode == 'bad_json') {
+        req.response.statusCode = 200;
+        req.response.write('not-json');
+      } else if (mode == 'huge') {
+        req.response.statusCode = 200;
+        req.response.write('a' * (70 * 1024));
+      }
+      await req.response.close();
+    });
+
+    final platform = _FakePlatform(_snapshot());
+    final service = DeviceIdentityService(
+      platform: platform,
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      apiKey: 'key',
+      allowInsecureLocalhost: true,
+      clockMs: () => 5000000,
+    );
+
+    final ok = await service.sync();
+    expect(ok.outcome, IdentitySyncOutcome.synced);
+    expect(service.lastSnapshot?.deviceRecordId, 'dev-abc');
+    expect(service.lastSnapshot?.pendingSync, isFalse);
+
+    mode = '401';
+    final unauth = await service.sync(force: true);
+    expect(unauth.outcome, IdentitySyncOutcome.failedRetryQueued);
+    expect(unauth.httpStatus, 401);
+    expect(platform.markedNextRetryMs, 5000000 + const Duration(hours: 6).inMilliseconds);
+    expect(service.privacyStatusLabel, contains('401'));
+
+    mode = 'bad_json';
+    final badJson = await service.sync(force: true);
+    expect(badJson.outcome, IdentitySyncOutcome.failedRetryQueued);
+    expect(platform.markedStatus, 'invalid_response');
+
+    mode = 'huge';
+    final huge = await service.sync(force: true);
+    expect(huge.outcome, IdentitySyncOutcome.failedRetryQueued);
+    expect(platform.markedStatus, 'offline');
+  });
+
+  test('skips Play Integrity token request when nonce fetch fails', () async {
+    var integrityCalls = 0;
+    final platform = _CountingIntegrityPlatform(
+      _snapshot().copyWith(),
+      onIntegrityCall: () => integrityCalls++,
+    );
+    platform.snapshot = const DeviceIdentitySnapshot(
+      appSetId: '11111111-2222-3333-4444-555555555555',
+      installationUuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      platform: 'android',
+      appVersion: '1.1.2',
+      deviceModel: 'Pixel 9',
+      androidVersion: '16 (API 36)',
+      distributionChannel: 'google_play',
+    );
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      await req.drain<void>();
+      if (req.uri.path == '/v1/integrity/nonce') {
+        req.response.statusCode = 500;
+      } else {
+        req.response.statusCode = 200;
+        req.response.write(jsonEncode({'device_record_id': 'dev-play'}));
+      }
+      await req.response.close();
+    });
+
+    final service = DeviceIdentityService(
+      platform: platform,
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      apiKey: 'key',
+      playIntegrityCloudProjectNumber: 123456,
+      allowInsecureLocalhost: true,
+    );
+    final result = await service.sync();
+    expect(result.outcome, IdentitySyncOutcome.synced);
+    expect(integrityCalls, 0);
+  });
+}
+
+class _CountingIntegrityPlatform extends _FakePlatform {
+  _CountingIntegrityPlatform(super.snapshot, {required this.onIntegrityCall});
+  final void Function() onIntegrityCall;
+
+  @override
+  Future<IntegritySignal> requestIntegrityToken({
+    required String? nonce,
+    required int cloudProjectNumber,
+  }) async {
+    onIntegrityCall();
+    return const IntegritySignal(status: 'token_acquired', token: 'tok');
+  }
 }

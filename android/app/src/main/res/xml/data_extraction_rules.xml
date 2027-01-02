@@ -7,7 +7,9 @@
         <include domain="file" path="datastore/device_identity_hint.preferences_pb" />
     </cloud-backup>
     <device-transfer>
-        <!-- Exclude per-installation UUID on device-to-device transfer so the new phone gets its own installation -->
-        <exclude domain="file" path="datastore/installation_identity.preferences_pb" />
+        <!-- Allowlist mode: ONLY opaque reset-detection hint metadata transfers to a new device.
+             datastore/installation_identity.preferences_pb is excluded automatically so the new
+             phone generates its own installation_uuid. -->
+        <include domain="file" path="datastore/device_identity_hint.preferences_pb" />
     </device-transfer>
 </data-extraction-rules>

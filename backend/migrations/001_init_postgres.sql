@@ -1,5 +1,6 @@
 -- Imposter Party - Accountless Unique Device Identification & Analytics
--- Production PostgreSQL schema (Cloud SQL / Supabase / Neon / self-hosted)
+-- Reference PostgreSQL schema (Cloud SQL / Supabase / Neon / self-hosted).
+-- Note: src/db.mjs currently implements the SQLite runtime (node:sqlite).
 
 CREATE TABLE IF NOT EXISTS devices (
   device_record_id UUID PRIMARY KEY,
@@ -36,7 +37,8 @@ CREATE TABLE IF NOT EXISTS installations (
   first_seen TIMESTAMPTZ NOT NULL,
   last_seen TIMESTAMPTZ NOT NULL,
   app_version VARCHAR(64) NOT NULL,
-  distribution_channel TEXT NOT NULL DEFAULT 'unknown',
+  distribution_channel TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (distribution_channel IN ('google_play', 'direct_apk', 'other_store', 'unknown')),
   is_reinstall BOOLEAN NOT NULL DEFAULT FALSE
 );
 
@@ -79,3 +81,5 @@ CREATE INDEX IF NOT EXISTS idx_devices_app_version ON devices(app_version);
 CREATE INDEX IF NOT EXISTS idx_installations_device_id ON installations(device_record_id);
 CREATE INDEX IF NOT EXISTS idx_activity_daily_date ON device_activity_daily(activity_date);
 CREATE INDEX IF NOT EXISTS idx_identity_events_type ON identity_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_identity_events_device_created ON identity_events(device_record_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_nonces_expires_at ON nonces(expires_at);

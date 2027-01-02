@@ -16,13 +16,51 @@ class AppSettings extends ChangeNotifier {
 
   bool _soundAndHaptics = true;
   int _roundsPlayed = 0;
-  final Map<String, int> _scoresByPlayer = {};
-  final Map<String, String> _avatarsByPlayer = {};
+  final Map<String, int> _scoresById = {};
+  final Map<String, String> _namesById = {};
+  final Map<String, String> _avatarsById = {};
 
   bool get soundAndHaptics => _soundAndHaptics;
   int get roundsPlayed => _roundsPlayed;
-  Map<String, int> get scoresByPlayer => Map.unmodifiable(_scoresByPlayer);
-  Map<String, String> get avatarsByPlayer => Map.unmodifiable(_avatarsByPlayer);
+
+  /// Builds unique display labels keyed from player IDs so duplicate names never
+  /// merge scores and renamed players retain their accumulated points.
+  Map<String, String> _displayNamesById() {
+    final nameCounts = <String, int>{};
+    for (final name in _namesById.values) {
+      nameCounts.update(name, (v) => v + 1, ifAbsent: () => 1);
+    }
+    final seenCounts = <String, int>{};
+    final sortedIds = _namesById.keys.toList()..sort();
+    final labels = <String, String>{};
+    for (final id in sortedIds) {
+      final base = _namesById[id] ?? 'Player';
+      if ((nameCounts[base] ?? 0) <= 1) {
+        labels[id] = base;
+      } else {
+        final idx = (seenCounts[base] ?? 0) + 1;
+        seenCounts[base] = idx;
+        labels[id] = idx == 1 ? base : '$base ($idx)';
+      }
+    }
+    return labels;
+  }
+
+  Map<String, int> get scoresByPlayer {
+    final labels = _displayNamesById();
+    return Map.unmodifiable({
+      for (final entry in _scoresById.entries)
+        (labels[entry.key] ?? entry.key): entry.value,
+    });
+  }
+
+  Map<String, String> get avatarsByPlayer {
+    final labels = _displayNamesById();
+    return Map.unmodifiable({
+      for (final entry in _avatarsById.entries)
+        (labels[entry.key] ?? entry.key): entry.value,
+    });
+  }
 
   set soundAndHaptics(bool value) {
     if (_soundAndHaptics == value) return;
@@ -99,11 +137,7 @@ class AppSettings extends ChangeNotifier {
     unawaited(SystemSound.play(SystemSoundType.alert));
   }
 
-  void playAlert() {
-    if (!_soundAndHaptics) return;
-    unawaited(_vibrate('error', HapticFeedback.vibrate));
-    unawaited(SystemSound.play(SystemSoundType.alert));
-  }
+  void playAlert() => playError();
 
   /// Awards points after each round:
   ///   - Crew win: +1 point to every non-imposter
@@ -114,20 +148,21 @@ class AppSettings extends ChangeNotifier {
   }) {
     _roundsPlayed++;
     for (final player in players) {
-      _avatarsByPlayer[player.name] = player.avatar;
-      _scoresByPlayer.putIfAbsent(player.name, () => 0);
+      _namesById[player.id] = player.name;
+      _avatarsById[player.id] = player.avatar;
+      _scoresById.putIfAbsent(player.id, () => 0);
       final isImposter = outcome.imposterIds.contains(player.id);
       if (outcome.winner == Winner.crew && !isImposter) {
-        _scoresByPlayer[player.name] = (_scoresByPlayer[player.name] ?? 0) + 1;
+        _scoresById[player.id] = (_scoresById[player.id] ?? 0) + 1;
       } else if (outcome.winner == Winner.imposters && isImposter) {
-        _scoresByPlayer[player.name] = (_scoresByPlayer[player.name] ?? 0) + 2;
+        _scoresById[player.id] = (_scoresById[player.id] ?? 0) + 2;
       }
     }
     notifyListeners();
   }
 
   List<MapEntry<String, int>> sortedScoreboard() {
-    final entries = _scoresByPlayer.entries.toList()
+    final entries = scoresByPlayer.entries.toList()
       ..sort((a, b) {
         final diff = b.value.compareTo(a.value);
         return diff != 0 ? diff : a.key.compareTo(b.key);
@@ -137,8 +172,9 @@ class AppSettings extends ChangeNotifier {
 
   void resetScores() {
     _roundsPlayed = 0;
-    _scoresByPlayer.clear();
-    _avatarsByPlayer.clear();
+    _scoresById.clear();
+    _namesById.clear();
+    _avatarsById.clear();
     notifyListeners();
   }
 }

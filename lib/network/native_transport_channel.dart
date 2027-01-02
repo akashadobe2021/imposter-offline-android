@@ -71,29 +71,59 @@ class NativeTransportChannel implements LocalTransport {
     TransportKind preferredKind = TransportKind.wifiDirect,
     this.dualStack = false,
   }) : _activeKind = preferredKind {
-    _eventSub = _eventChannel.receiveBroadcastStream().listen(
-      _handleNativeEvent,
-      onError: (Object err) {
-        _eventController.add(TransportStateEvent(
-          state: 'error',
-          detail: err.toString(),
-          transport: _activeKind,
-        ));
-      },
-    );
+    _registerInstance(this);
   }
 
   static const MethodChannel _channel = MethodChannel('imposter/local_transport');
   static const EventChannel _eventChannel = EventChannel('imposter/local_transport/events');
 
+  static final Set<NativeTransportChannel> _activeInstances = {};
+  static StreamSubscription<dynamic>? _sharedEventSub;
+
+  static void _registerInstance(NativeTransportChannel instance) {
+    _activeInstances.add(instance);
+    _sharedEventSub ??= _eventChannel.receiveBroadcastStream().listen(
+      (dynamic event) {
+        for (final target in List<NativeTransportChannel>.of(_activeInstances)) {
+          target._handleNativeEvent(event);
+        }
+      },
+      onError: (Object err) {
+        for (final target in List<NativeTransportChannel>.of(_activeInstances)) {
+          target._emitState(TransportStateEvent(
+            state: 'error',
+            detail: err.toString(),
+            transport: target._activeKind,
+          ));
+        }
+      },
+    );
+  }
+
+  static Future<void> _unregisterInstance(NativeTransportChannel instance) async {
+    _activeInstances.remove(instance);
+    if (_activeInstances.isEmpty && _sharedEventSub != null) {
+      final sub = _sharedEventSub;
+      _sharedEventSub = null;
+      await sub?.cancel();
+    }
+  }
+
   TransportKind _activeKind;
   bool dualStack;
-  StreamSubscription<dynamic>? _eventSub;
+  bool _disposed = false;
+  HostInfoEvent? _lastHostInfo;
 
   final _peersController = StreamController<List<PeerInfo>>.broadcast();
   final _packetsController = StreamController<IncomingPacket>.broadcast();
   final _eventController = StreamController<TransportStateEvent>.broadcast();
   final _hostInfoController = StreamController<HostInfoEvent>.broadcast();
+
+  void _emitState(TransportStateEvent event) {
+    if (!_disposed && !_eventController.isClosed) {
+      _eventController.add(event);
+    }
+  }
 
   @override
   TransportKind get kind => _activeKind;
@@ -110,6 +140,8 @@ class NativeTransportChannel implements LocalTransport {
   Stream<TransportStateEvent> get connectionEvents => _eventController.stream;
 
   Stream<HostInfoEvent> get hostInfoEvents => _hostInfoController.stream;
+
+  HostInfoEvent? get lastHostInfo => _lastHostInfo;
 
   static Future<DeviceCapabilities> queryCapabilities() async {
     try {
@@ -217,8 +249,9 @@ class NativeTransportChannel implements LocalTransport {
   }
 
   Future<void> switchTransport(TransportKind next) async {
+    final wasDualStack = dualStack;
     dualStack = false;
-    if (_activeKind == next) return;
+    if (_activeKind == next && !wasDualStack) return;
     await stop();
     _activeKind = next;
   }
@@ -229,6 +262,7 @@ class NativeTransportChannel implements LocalTransport {
     String hostName = 'Host',
     int port = 45678,
   }) async {
+    dualStack = false;
     await _channel.invokeMethod('host', {
       'transport': _kindKey(_activeKind),
       'roomCode': roomCode,
@@ -273,8 +307,11 @@ class NativeTransportChannel implements LocalTransport {
         : [TransportKind.wifiDirect, TransportKind.bluetooth];
 
     for (final candidate in order) {
+      final needsLocation = caps.sdkInt > 0 && caps.sdkInt <= 32;
       final supported = candidate == TransportKind.wifiDirect
-          ? (caps.wifiDirectAvailable && caps.wifiEnabled)
+          ? (caps.wifiDirectAvailable &&
+              caps.wifiEnabled &&
+              (!needsLocation || caps.locationEnabled))
           : (caps.bluetoothAvailable && caps.bluetoothEnabled);
       if (!supported) continue;
       try {
@@ -282,6 +319,8 @@ class NativeTransportChannel implements LocalTransport {
         await startDiscovery();
         return candidate;
       } on PlatformException {
+        continue;
+      } on MissingPluginException {
         continue;
       }
     }
@@ -337,15 +376,18 @@ class NativeTransportChannel implements LocalTransport {
       await _channel.invokeMethod('stop');
     } on MissingPluginException {
       // Ignored in non-Android test environments.
+    } on PlatformException {
+      // Best-effort cleanup.
     }
   }
 
   void _handleNativeEvent(dynamic event) {
-    if (event is! Map) return;
+    if (_disposed || event is! Map) return;
     final type = event['type'] as String? ?? '';
     final tKind = _parseKind(event['transport'] as String?);
     switch (type) {
       case 'peers':
+        if (_peersController.isClosed) return;
         final rawList = (event['peers'] as List<dynamic>? ?? []);
         final peers = rawList
             .whereType<Map<dynamic, dynamic>>()
@@ -362,16 +404,22 @@ class NativeTransportChannel implements LocalTransport {
         _peersController.add(peers);
         break;
       case 'host_info':
-        _hostInfoController.add(HostInfoEvent(
+        final info = HostInfoEvent(
           ssid: event['ssid'] as String? ?? '',
           psk: event['psk'] as String? ?? '',
           hostIp: event['ip'] as String? ?? '',
           port: (event['port'] as num?)?.toInt() ?? 45678,
           btName: event['btName'] as String? ?? '',
-        ));
+        );
+        _lastHostInfo = info;
+        if (!_hostInfoController.isClosed) {
+          _hostInfoController.add(info);
+        }
         break;
       case 'data':
+        if (_packetsController.isClosed) return;
         final peerId = event['peerId'] as String? ?? '';
+        if (peerId.isEmpty) return;
         final rawBytes = event['bytes'];
         if (rawBytes is Uint8List) {
           _packetsController.add(IncomingPacket(peerId: peerId, bytes: rawBytes));
@@ -380,7 +428,7 @@ class NativeTransportChannel implements LocalTransport {
         }
         break;
       case 'state':
-        _eventController.add(TransportStateEvent(
+        _emitState(TransportStateEvent(
           state: event['state'] as String? ?? 'unknown',
           detail: event['detail'] as String? ?? '',
           peerId: event['peerId'] as String?,
@@ -404,7 +452,9 @@ class NativeTransportChannel implements LocalTransport {
   }
 
   Future<void> dispose() async {
-    await _eventSub?.cancel();
+    if (_disposed) return;
+    _disposed = true;
+    await _unregisterInstance(this);
     await _peersController.close();
     await _packetsController.close();
     await _eventController.close();

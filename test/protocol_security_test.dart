@@ -85,4 +85,84 @@ void main() {
     expect(collected.first['type'], 'ping');
     expect(collected.first['value'], 'hello');
   });
+
+  test('FrameDecoder handles multi-frame chunks, invalid length, and malformed JSON safely', () {
+    final decoder = FrameDecoder();
+    final f1 = FrameCodec.encode({'type': 'ping', 'n': 1});
+    final f2 = FrameCodec.encode({'type': 'ping', 'n': 2});
+    final combined = [...f1, ...f2];
+    final parsed = decoder.addChunk(combined);
+    expect(parsed.map((e) => e['n']), [1, 2]);
+
+    // Bad length throws by default.
+    expect(() => decoder.addChunk([0, 0, 0, 0]), throwsFormatException);
+    expect(() => decoder.addChunk([0xFF, 0xFF, 0xFF, 0xFF]), throwsFormatException);
+
+    // Malformed frame 2 with onFrameError still yields valid frame 1 and frame 3.
+    final badPayload = utf8.encode('{not-json');
+    final badFrame = [
+      (badPayload.length >> 24) & 0xFF,
+      (badPayload.length >> 16) & 0xFF,
+      (badPayload.length >> 8) & 0xFF,
+      badPayload.length & 0xFF,
+      ...badPayload,
+    ];
+    final f3 = FrameCodec.encode({'type': 'ping', 'n': 3});
+    final errors = <Object>[];
+    final recovered = decoder.addChunk(
+      [...f1, ...badFrame, ...f3],
+      onFrameError: errors.add,
+    );
+    expect(recovered.map((e) => e['n']), [1, 3]);
+    expect(errors.length, 1);
+  });
+
+  test('RoomInvite.decode rejects invalid ports, transports, and wrong field types', () {
+    expect(() => RoomInvite.decode('not json'), throwsFormatException);
+    expect(
+      () => RoomInvite.decode(jsonEncode({
+        'v': 2,
+        'app': 'imposter-offline',
+        'room': 'AB12CD',
+        'host': 'Host',
+        'transport': 'wifi_direct',
+        'port': 70000,
+      })),
+      throwsFormatException,
+    );
+    expect(
+      () => RoomInvite.decode(jsonEncode({
+        'v': 2,
+        'app': 'imposter-offline',
+        'room': 'AB12CD',
+        'host': 'Host',
+        'transport': 'wifi_direct',
+        'secret': 12345,
+      })),
+      throwsFormatException,
+    );
+    expect(
+      () => RoomInvite.decode(jsonEncode({
+        'v': 2,
+        'app': 'imposter-offline',
+        'room': 'AB12CD',
+        'host': 'Host',
+        'transport': 'carrier_pigeon',
+      })),
+      throwsFormatException,
+    );
+  });
+
+  test('MessageSigner enforces non-empty secret opt-out and rejects seq<=0/ts<=0', () {
+    expect(
+      () => MessageSigner(roomSecret: '', allowLegacyEmptySecret: false),
+      throwsArgumentError,
+    );
+    final signer = MessageSigner(roomSecret: 'key-123');
+    final env = signer.sign(senderId: 'alice', payload: {'type': 'ping'});
+    final badSeq = Map<String, dynamic>.from(env)..['seq'] = 0;
+    expect(() => signer.verify(badSeq), throwsA(isA<SecurityException>()));
+    final badTs = Map<String, dynamic>.from(env)..['ts'] = 0;
+    expect(() => signer.verify(badTs), throwsA(isA<SecurityException>()));
+  });
 }

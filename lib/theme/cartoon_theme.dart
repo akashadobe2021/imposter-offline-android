@@ -4,19 +4,26 @@ class CartoonTheme {
   static const Color cream = Color(0xFFFFF8E9);
   static const Color surface = Color(0xFFFFFFFF);
   static const Color ink = Color(0xFF24213B);
-  static const Color mutedInk = Color(0xFF726B87);
+  static const Color mutedInk = Color(0xFF58516E);
   static const Color purple = Color(0xFF7657E8);
+  static const Color purpleInk = Color(0xFF4F34BA);
   static const Color purpleSoft = Color(0xFFEBE5FF);
   static const Color orange = Color(0xFFFF8A45);
+  static const Color orangeInk = Color(0xFFA84208);
   static const Color orangeSoft = Color(0xFFFFE7D9);
   static const Color coral = Color(0xFFFF5A5F);
+  static const Color coralButton = Color(0xFFD1343B);
+  static const Color coralInk = Color(0xFFB52128);
   static const Color coralSoft = Color(0xFFFFE0E1);
   static const Color mint = Color(0xFF2EC4B6);
+  static const Color mintInk = Color(0xFF0E6B62);
   static const Color mintSoft = Color(0xFFD9F7F4);
   static const Color yellow = Color(0xFFFFC947);
   static const Color yellowSoft = Color(0xFFFFF2CC);
   static const Color sky = Color(0xFF4EA8DE);
   static const Color skySoft = Color(0xFFDEF0FC);
+  static const Color disabledBg = Color(0xFFE0DCE8);
+  static const Color disabledFg = Color(0xFF524D63);
 
   static ThemeData build() => ThemeData(
         useMaterial3: true,

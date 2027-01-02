@@ -25,7 +25,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.imposterparty.game"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -43,6 +42,11 @@ android {
         if (hasReleaseKeystore) {
             create("release") {
                 val storeFilePath = keystoreProperties.getProperty("storeFile")
+                val requiredKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+                val missing = requiredKeys.filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+                if (missing.isNotEmpty()) {
+                    logger.warn("WARNING: key.properties is missing required keys: ${missing.joinToString()}")
+                }
                 if (!storeFilePath.isNullOrBlank()) {
                     storeFile = file(storeFilePath)
                 }
@@ -58,6 +62,7 @@ android {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
+                logger.warn("WARNING: key.properties not found; signing release build with debug keystore.")
                 signingConfigs.getByName("debug")
             }
             // Disable R8 shrinking so MlKitInitProvider, ComponentRegistrars,

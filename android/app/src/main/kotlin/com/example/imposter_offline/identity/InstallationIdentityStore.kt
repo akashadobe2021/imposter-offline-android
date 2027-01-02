@@ -2,9 +2,11 @@ package com.example.imposter_offline.identity
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -15,12 +17,14 @@ import java.util.UUID
 // Excluded from Android backup/restore so reinstalls generate a fresh installation_uuid.
 private val Context.installationDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "installation_identity",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 // Backup-eligible store containing only opaque metadata (no raw App Set ID) to
 // transparently report reinstall recovery or identifier resets.
 private val Context.deviceHintDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "device_identity_hint",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 data class StoredIdentityState(
@@ -64,13 +68,16 @@ class InstallationIdentityStore(private val context: Context) {
     suspend fun loadOrCreate(): StoredIdentityState {
         var generated = false
         val now = System.currentTimeMillis()
-        val installPrefs = context.installationDataStore.edit { prefs ->
-            if (prefs[InstallKeys.INSTALLATION_UUID].isNullOrBlank()) {
-                prefs[InstallKeys.INSTALLATION_UUID] = UUID.randomUUID().toString()
-                prefs[InstallKeys.CREATED_AT_MS] = now
-                prefs[InstallKeys.PENDING_SYNC] = true
-                prefs[InstallKeys.LAST_SYNC_STATUS] = "pending"
-                generated = true
+        var installPrefs = context.installationDataStore.data.first()
+        if (installPrefs[InstallKeys.INSTALLATION_UUID].isNullOrBlank()) {
+            installPrefs = context.installationDataStore.edit { prefs ->
+                if (prefs[InstallKeys.INSTALLATION_UUID].isNullOrBlank()) {
+                    prefs[InstallKeys.INSTALLATION_UUID] = UUID.randomUUID().toString()
+                    prefs[InstallKeys.CREATED_AT_MS] = now
+                    prefs[InstallKeys.PENDING_SYNC] = true
+                    prefs[InstallKeys.LAST_SYNC_STATUS] = "pending"
+                    generated = true
+                }
             }
         }
         val hintPrefs = context.deviceHintDataStore.data.first()
@@ -82,7 +89,9 @@ class InstallationIdentityStore(private val context: Context) {
             ?: hintPrefs[HintKeys.HINT_APP_SET_DIGEST]
 
         return StoredIdentityState(
-            installationUuid = installPrefs[InstallKeys.INSTALLATION_UUID]!!,
+            installationUuid = installPrefs[InstallKeys.INSTALLATION_UUID]
+                ?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString(),
             installationCreatedAtMs = installPrefs[InstallKeys.CREATED_AT_MS] ?: now,
             deviceRecordId = localRecordId,
             previousDeviceRecordId = if (generated && !hintRecordId.isNullOrBlank()) {
@@ -107,8 +116,11 @@ class InstallationIdentityStore(private val context: Context) {
         syncedAtMs: Long,
         status: String,
     ) {
+        val cleanRecordId = deviceRecordId.trim()
         context.installationDataStore.edit { prefs ->
-            prefs[InstallKeys.DEVICE_RECORD_ID] = deviceRecordId
+            if (cleanRecordId.isNotEmpty()) {
+                prefs[InstallKeys.DEVICE_RECORD_ID] = cleanRecordId
+            }
             if (!appSetIdDigest.isNullOrBlank()) {
                 prefs[InstallKeys.LAST_APP_SET_DIGEST] = appSetIdDigest
             }
@@ -119,24 +131,27 @@ class InstallationIdentityStore(private val context: Context) {
             prefs[InstallKeys.NEXT_RETRY_EPOCH_MS] = 0L
             prefs[InstallKeys.LAST_SYNC_STATUS] = status
         }
-        context.deviceHintDataStore.edit { prefs ->
-            prefs[HintKeys.HINT_DEVICE_RECORD_ID] = deviceRecordId
-            if (!appSetIdDigest.isNullOrBlank()) {
-                prefs[HintKeys.HINT_APP_SET_DIGEST] = appSetIdDigest
+        if (cleanRecordId.isNotEmpty() || !appSetIdDigest.isNullOrBlank()) {
+            context.deviceHintDataStore.edit { prefs ->
+                if (cleanRecordId.isNotEmpty()) {
+                    prefs[HintKeys.HINT_DEVICE_RECORD_ID] = cleanRecordId
+                }
+                if (!appSetIdDigest.isNullOrBlank()) {
+                    prefs[HintKeys.HINT_APP_SET_DIGEST] = appSetIdDigest
+                }
             }
         }
     }
 
     suspend fun markSyncPending(
-        appSetIdDigest: String?,
+        @Suppress("UNUSED_PARAMETER") appSetIdDigest: String?,
         failedAttempts: Int,
         nextRetryEpochMs: Long,
         status: String,
     ) {
+        // Do not overwrite LAST_APP_SET_DIGEST here so appSetIdResetDetected stays true
+        // across offline launches until saveSyncSuccess() confirms the server saw the reset.
         context.installationDataStore.edit { prefs ->
-            if (!appSetIdDigest.isNullOrBlank() && prefs[InstallKeys.LAST_APP_SET_DIGEST].isNullOrBlank()) {
-                prefs[InstallKeys.LAST_APP_SET_DIGEST] = appSetIdDigest
-            }
             prefs[InstallKeys.PENDING_SYNC] = true
             prefs[InstallKeys.FAILED_ATTEMPTS] = failedAttempts
             prefs[InstallKeys.NEXT_RETRY_EPOCH_MS] = nextRetryEpochMs

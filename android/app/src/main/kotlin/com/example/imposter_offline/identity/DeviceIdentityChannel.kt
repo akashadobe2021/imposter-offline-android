@@ -3,6 +3,7 @@ package com.example.imposter_offline.identity
 import android.content.Context
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +61,8 @@ class DeviceIdentityChannel(
                             "distributionChannel" to provider.getDistributionChannel(),
                         )
                         withContext(Dispatchers.Main) { result.success(payload) }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
                             result.error("IDENTITY_SNAPSHOT_ERROR", e.message, null)
@@ -77,6 +80,8 @@ class DeviceIdentityChannel(
                         val status = call.argument<String>("status") ?: "synced"
                         store.saveSyncSuccess(deviceRecordId, digest, appVersion, syncedAtMs, status)
                         withContext(Dispatchers.Main) { result.success(true) }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
                             result.error("IDENTITY_SAVE_ERROR", e.message, null)
@@ -92,6 +97,8 @@ class DeviceIdentityChannel(
                         val status = call.argument<String>("status") ?: "pending"
                         store.markSyncPending(digest, failedAttempts, nextRetryEpochMs, status)
                         withContext(Dispatchers.Main) { result.success(true) }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
                             result.error("IDENTITY_PENDING_ERROR", e.message, null)
@@ -114,6 +121,8 @@ class DeviceIdentityChannel(
                                 ),
                             )
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
                             result.success(

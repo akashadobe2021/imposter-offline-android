@@ -44,8 +44,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _editProfile() {
     AppSettings.instance.playTap();
-    final controller = TextEditingController(text: _playerName);
-    String pickedAvatar = _avatar;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -54,100 +52,15 @@ class _HomeScreenState extends State<HomeScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         side: BorderSide(color: CartoonTheme.ink, width: 3),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            20,
-            24,
-            MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Flexible(
-                    child: Text(
-                      'YOUR PLAYER BADGE',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    tooltip: 'Randomize name & icon',
-                    onPressed: () {
-                      AppSettings.instance.playTap();
-                      final next = GameEngine.randomPlayerIdentity();
-                      setModalState(() {
-                        controller.text = next.name;
-                        pickedAvatar = next.avatar;
-                      });
-                    },
-                    icon: const Icon(Icons.casino_rounded, color: CartoonTheme.purple),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: controller,
-                maxLength: 20,
-                decoration: const InputDecoration(
-                  labelText: 'Display name',
-                  counterText: '',
-                ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: GameEngine.avatars.take(12).map((emoji) {
-                  final selected = emoji == pickedAvatar;
-                  return GestureDetector(
-                    onTap: () {
-                      AppSettings.instance.playTick();
-                      setModalState(() => pickedAvatar = emoji);
-                    },
-                    child: Container(
-                      width: 46,
-                      height: 46,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: selected ? CartoonTheme.yellow : CartoonTheme.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: CartoonTheme.ink,
-                          width: selected ? 3 : 2,
-                        ),
-                      ),
-                      child: Text(emoji, style: const TextStyle(fontSize: 24)),
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 20),
-              GameButton(
-                label: 'SAVE BADGE',
-                icon: Icons.check_rounded,
-                color: CartoonTheme.mint,
-                textColor: CartoonTheme.ink,
-                onTap: () {
-                  final trimmed = controller.text.trim();
-                  setState(() {
-                    _playerName = trimmed.isEmpty ? 'Player' : trimmed;
-                    _avatar = pickedAvatar;
-                  });
-                  Navigator.pop(ctx);
-                },
-              ),
-            ],
-          ),
-        ),
+      builder: (ctx) => _ProfileEditorSheet(
+        initialName: _playerName,
+        initialAvatar: _avatar,
+        onSave: (name, avatar) {
+          setState(() {
+            _playerName = name;
+            _avatar = avatar;
+          });
+        },
       ),
     );
   }
@@ -181,164 +94,334 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 36).clamp(0.0, double.infinity),
+              ),
+              child: Column(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  GestureDetector(
-                    onTap: () {
-                      AppSettings.instance.playTap();
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                      );
-                    },
-                    child: const CartoonCard(
-                      padding: EdgeInsets.all(10),
-                      borderRadius: 999,
-                      shadowOffset: 3,
-                      color: CartoonTheme.surface,
-                      child: Icon(
-                        Icons.settings_rounded,
-                        size: 22,
-                        color: CartoonTheme.ink,
-                        semanticLabel: 'Settings',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: GestureDetector(
-                      onTap: _editProfile,
-                      child: CartoonCard(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        borderRadius: 999,
-                        shadowOffset: 3,
-                        color: CartoonTheme.surface,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(_avatar, style: const TextStyle(fontSize: 20)),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                _playerName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w900,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Semantics(
+                        button: true,
+                        label: 'Settings',
+                        excludeSemantics: true,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () {
+                            AppSettings.instance.playTap();
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                            );
+                          },
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            child: const Center(
+                              child: CartoonCard(
+                                padding: EdgeInsets.all(10),
+                                borderRadius: 999,
+                                shadowOffset: 3,
+                                color: CartoonTheme.surface,
+                                child: Icon(
+                                  Icons.settings_rounded,
+                                  size: 22,
                                   color: CartoonTheme.ink,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 4),
-                            const Icon(Icons.edit_rounded, size: 15, color: CartoonTheme.mutedInk),
-                          ],
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Semantics(
+                          button: true,
+                          label: 'Edit player badge, $_playerName',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: _editProfile,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: Center(
+                                widthFactor: 1.0,
+                                child: CartoonCard(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  borderRadius: 999,
+                                  shadowOffset: 3,
+                                  color: CartoonTheme.surface,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(_avatar, style: const TextStyle(fontSize: 20)),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          _playerName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            color: CartoonTheme.ink,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      const Icon(Icons.edit_rounded, size: 15, color: CartoonTheme.mutedInk),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 124,
+                            height: 124,
+                            decoration: BoxDecoration(
+                              color: CartoonTheme.yellow,
+                              borderRadius: BorderRadius.circular(36),
+                              border: Border.all(color: CartoonTheme.ink, width: 3.5),
+                              boxShadow: const [
+                                BoxShadow(color: CartoonTheme.ink, offset: Offset(0, 7)),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(32),
+                              child: Image.asset(
+                                'assets/icon/app_icon.png',
+                                fit: BoxFit.cover,
+                                semanticLabel: 'Imposter detective mascot icon',
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 22),
+                        const Text(
+                          'IMPOSTER',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 42,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 2.2,
+                            color: CartoonTheme.ink,
+                            height: 1.0,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Center(
+                          child: BadgePill(
+                            label: 'NO INTERNET • OFFLINE PARTY GAME',
+                            color: CartoonTheme.purpleSoft,
+                            icon: Icons.wifi_off_rounded,
+                            maxLines: 2,
+                          ),
+                        ),
+                        const SizedBox(height: 36),
+                        GameButton(
+                          label: 'HOST A GAME',
+                          icon: Icons.rocket_launch_rounded,
+                          color: CartoonTheme.purple,
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => HostScreen(
+                                hostName: _playerName,
+                                hostAvatar: _avatar,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        GameButton(
+                          label: 'JOIN VIA QR / NEARBY',
+                          icon: Icons.qr_code_scanner_rounded,
+                          color: CartoonTheme.orange,
+                          textColor: CartoonTheme.ink,
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => JoinScreen(
+                                playerName: _playerName,
+                                playerAvatar: _avatar,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        GameButton(
+                          label: 'PASS & PLAY (1 PHONE)',
+                          icon: Icons.phone_android_rounded,
+                          color: CartoonTheme.mint,
+                          textColor: CartoonTheme.ink,
+                          onTap: _openQuickPassAndPlay,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Text(
+                    '3–20 PLAYERS  •  WI-FI DIRECT & BLUETOOTH',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.8,
+                      color: CartoonTheme.mutedInk,
                     ),
                   ),
                 ],
               ),
-              const Spacer(),
-              Center(
-                child: Container(
-                  width: 124,
-                  height: 124,
-                  decoration: BoxDecoration(
-                    color: CartoonTheme.yellow,
-                    borderRadius: BorderRadius.circular(36),
-                    border: Border.all(color: CartoonTheme.ink, width: 3.5),
-                    boxShadow: const [
-                      BoxShadow(color: CartoonTheme.ink, offset: Offset(0, 7)),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(32),
-                    child: Image.asset(
-                      'assets/icon/app_icon.png',
-                      fit: BoxFit.cover,
-                      semanticLabel: 'Imposter detective mascot icon',
-                    ),
-                  ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileEditorSheet extends StatefulWidget {
+  const _ProfileEditorSheet({
+    required this.initialName,
+    required this.initialAvatar,
+    required this.onSave,
+  });
+
+  final String initialName;
+  final String initialAvatar;
+  final void Function(String name, String avatar) onSave;
+
+  @override
+  State<_ProfileEditorSheet> createState() => _ProfileEditorSheetState();
+}
+
+class _ProfileEditorSheetState extends State<_ProfileEditorSheet> {
+  late final TextEditingController _controller;
+  late String _pickedAvatar;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+    _pickedAvatar = widget.initialAvatar;
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        24,
+        20,
+        24,
+        MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Flexible(
+                child: Text(
+                  'YOUR PLAYER BADGE',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
                 ),
               ),
-              const SizedBox(height: 22),
-              const Text(
-                'IMPOSTER',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 42,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 2.2,
-                  color: CartoonTheme.ink,
-                  height: 1.0,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Center(
-                child: BadgePill(
-                  label: 'NO INTERNET • OFFLINE PARTY GAME',
-                  color: CartoonTheme.purpleSoft,
-                  icon: Icons.wifi_off_rounded,
-                ),
-              ),
-              const SizedBox(height: 40),
-              GameButton(
-                label: 'HOST A GAME',
-                icon: Icons.rocket_launch_rounded,
-                color: CartoonTheme.purple,
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => HostScreen(
-                      hostName: _playerName,
-                      hostAvatar: _avatar,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              GameButton(
-                label: 'JOIN VIA QR / NEARBY',
-                icon: Icons.qr_code_scanner_rounded,
-                color: CartoonTheme.orange,
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => JoinScreen(
-                      playerName: _playerName,
-                      playerAvatar: _avatar,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              GameButton(
-                label: 'PASS & PLAY (1 PHONE)',
-                icon: Icons.phone_android_rounded,
-                color: CartoonTheme.mint,
-                textColor: CartoonTheme.ink,
-                onTap: _openQuickPassAndPlay,
-              ),
-              const Spacer(),
-              const Text(
-                '3–20 PLAYERS  •  WI-FI DIRECT & BLUETOOTH',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 0.8,
-                  color: CartoonTheme.mutedInk,
-                ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: 'Randomize name & icon',
+                onPressed: () {
+                  AppSettings.instance.playTap();
+                  final next = GameEngine.randomPlayerIdentity();
+                  setState(() {
+                    _controller.text = next.name;
+                    _pickedAvatar = next.avatar;
+                  });
+                },
+                icon: const Icon(Icons.casino_rounded, color: CartoonTheme.purple),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _controller,
+            maxLength: 20,
+            decoration: const InputDecoration(
+              labelText: 'Display name',
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
+            children: GameEngine.avatars.take(12).map((emoji) {
+              final selected = emoji == _pickedAvatar;
+              return Semantics(
+                button: true,
+                selected: selected,
+                label: 'Avatar $emoji',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    AppSettings.instance.playTick();
+                    setState(() => _pickedAvatar = emoji);
+                  },
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: selected ? CartoonTheme.yellow : CartoonTheme.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: CartoonTheme.ink,
+                        width: selected ? 3 : 2,
+                      ),
+                    ),
+                    child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 20),
+          GameButton(
+            label: 'SAVE BADGE',
+            icon: Icons.check_rounded,
+            color: CartoonTheme.mint,
+            textColor: CartoonTheme.ink,
+            onTap: () {
+              final trimmed = _controller.text.trim();
+              widget.onSave(trimmed.isEmpty ? 'Player' : trimmed, _pickedAvatar);
+              Navigator.pop(context);
+            },
+          ),
+        ],
       ),
     );
   }

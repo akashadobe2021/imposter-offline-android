@@ -26,13 +26,19 @@ class RoleCard {
         'hint': hint,
       };
 
-  factory RoleCard.fromJson(Map<String, dynamic> json) => RoleCard(
-        isImposter: json['isImposter'] as bool,
-        word: json['word'] as String? ?? '',
-        clue: json['clue'] as String? ?? '',
-        category: json['category'] as String? ?? 'Everyday',
-        hint: json['hint'] as String? ?? '',
-      );
+  factory RoleCard.fromJson(Map<String, dynamic> json) {
+    final isImposter = json['isImposter'];
+    if (isImposter is! bool) {
+      throw const FormatException('RoleCard is missing a valid isImposter boolean.');
+    }
+    return RoleCard(
+      isImposter: isImposter,
+      word: json['word'] is String ? json['word'] as String : '',
+      clue: json['clue'] is String ? json['clue'] as String : '',
+      category: json['category'] is String ? json['category'] as String : 'Everyday',
+      hint: json['hint'] is String ? json['hint'] as String : '',
+    );
+  }
 }
 
 enum Winner { crew, imposters, tie }
@@ -66,22 +72,36 @@ class VoteOutcome {
         'skipped': skipped,
       };
 
-  factory VoteOutcome.fromJson(Map<String, dynamic> json) => VoteOutcome(
-        tally: (json['tally'] as Map<String, dynamic>).map(
-          (k, v) => MapEntry(k, (v as num).toInt()),
-        ),
-        eliminatedId: json['eliminatedId'] as String?,
-        imposterIds: ((json['imposterIds'] as List<dynamic>?) ?? [])
-            .map((e) => e as String)
-            .toSet(),
-        secretWord: json['secretWord'] as String? ?? '',
-        winner: Winner.values.firstWhere(
-          (w) => w.name == json['winner'],
-          orElse: () => Winner.tie,
-        ),
-        isTie: json['isTie'] as bool? ?? false,
-        skipped: json['skipped'] as bool? ?? false,
-      );
+  factory VoteOutcome.fromJson(Map<String, dynamic> json) {
+    final rawTally = json['tally'];
+    if (rawTally is! Map<String, dynamic>) {
+      throw const FormatException('VoteOutcome is missing a valid tally map.');
+    }
+    final tally = <String, int>{};
+    for (final entry in rawTally.entries) {
+      final count = entry.value;
+      if (count is! num) {
+        throw const FormatException('VoteOutcome tally count must be numeric.');
+      }
+      tally[entry.key] = count.toInt();
+    }
+    final rawImposters = json['imposterIds'];
+    final imposterIds = rawImposters is List
+        ? rawImposters.whereType<String>().toSet()
+        : <String>{};
+    return VoteOutcome(
+      tally: tally,
+      eliminatedId: json['eliminatedId'] is String ? json['eliminatedId'] as String : null,
+      imposterIds: imposterIds,
+      secretWord: json['secretWord'] is String ? json['secretWord'] as String : '',
+      winner: Winner.values.firstWhere(
+        (w) => w.name == json['winner'],
+        orElse: () => Winner.tie,
+      ),
+      isTie: json['isTie'] == true,
+      skipped: json['skipped'] == true,
+    );
+  }
 }
 
 class _WordEntry {
@@ -341,6 +361,15 @@ class GameEngine {
     List<Player> players,
     GameConfig config, {
     Random? random,
+  }) =>
+      dealWithSecret(players, config, random: random).roles;
+
+  /// Deals roles while also returning the chosen [secretWord] for host-only
+  /// tracking (needed when wild random-imposter mode assigns ALL imposters).
+  ({Map<String, RoleCard> roles, String secretWord}) dealWithSecret(
+    List<Player> players,
+    GameConfig config, {
+    Random? random,
   }) {
     if (players.length < 3 || players.length > config.maxPlayers || players.length > 20) {
       throw ArgumentError('A game needs 3 to ${min(config.maxPlayers, 20)} players.');
@@ -361,7 +390,8 @@ class GameEngine {
       } else if (roll == 9) {
         imposterCount = players.length;
       } else {
-        imposterCount = 1 + rng.nextInt(min(config.imposters, players.length - 1));
+        final maxImposters = max(1, min(config.imposters, players.length - 1));
+        imposterCount = 1 + rng.nextInt(maxImposters);
       }
     }
 
@@ -376,12 +406,14 @@ class GameEngine {
         }
       }
     }
-    if (config.customWords.length >= 3) {
-      for (final word in config.customWords) {
-        final cleaned = word.trim();
-        if (cleaned.isNotEmpty) {
-          pool.add((category: 'Custom', entry: _WordEntry(cleaned, 'Custom word')));
-        }
+    final validCustomWords = config.customWords
+        .map((w) => w.trim())
+        .where((w) => w.isNotEmpty)
+        .map((w) => w.length > 40 ? w.substring(0, 40) : w)
+        .toList();
+    if (validCustomWords.length >= 3) {
+      for (final cleaned in validCustomWords) {
+        pool.add((category: 'Custom', entry: _WordEntry(cleaned, 'Custom word')));
       }
     }
     if (pool.isEmpty) {
@@ -393,7 +425,7 @@ class GameEngine {
     final chosen = pool[rng.nextInt(pool.length)];
     final imposterHint = config.hintsForImposter ? chosen.entry.hint : '';
 
-    return {
+    final roles = {
       for (final player in players)
         player.id: RoleCard(
           isImposter: imposterIds.contains(player.id),
@@ -407,6 +439,7 @@ class GameEngine {
           hint: imposterIds.contains(player.id) ? imposterHint : '',
         ),
     };
+    return (roles: roles, secretWord: chosen.entry.word);
   }
 
   Map<String, int> tallyVotes(Map<String, String> votes) {
@@ -427,24 +460,30 @@ class GameEngine {
   VoteOutcome evaluateRound({
     required Map<String, String> votes,
     required Map<String, RoleCard> roles,
+    String? secretWord,
   }) {
+    if (roles.isEmpty) {
+      throw ArgumentError('Roles cannot be empty when evaluating a round.');
+    }
     final tally = tallyVotes(votes);
     final top = mostVoted(tally);
     final imposterIds = roles.entries
         .where((e) => e.value.isImposter)
         .map((e) => e.key)
         .toSet();
-    final secretWord = roles.values
-        .firstWhere((r) => !r.isImposter, orElse: () => roles.values.first)
-        .word;
+    final resolvedSecretWord = (secretWord != null && secretWord.isNotEmpty)
+        ? secretWord
+        : roles.values
+            .firstWhere((r) => !r.isImposter, orElse: () => roles.values.first)
+            .word;
 
     if (top == null) {
       return VoteOutcome(
         tally: tally,
         eliminatedId: null,
         imposterIds: imposterIds,
-        secretWord: secretWord,
-        winner: Winner.imposters,
+        secretWord: resolvedSecretWord,
+        winner: imposterIds.isEmpty ? Winner.crew : Winner.imposters,
         isTie: true,
         skipped: false,
       );
@@ -454,8 +493,8 @@ class GameEngine {
         tally: tally,
         eliminatedId: null,
         imposterIds: imposterIds,
-        secretWord: secretWord,
-        winner: Winner.imposters,
+        secretWord: resolvedSecretWord,
+        winner: imposterIds.isEmpty ? Winner.crew : Winner.imposters,
         isTie: false,
         skipped: true,
       );
@@ -465,7 +504,7 @@ class GameEngine {
       tally: tally,
       eliminatedId: top,
       imposterIds: imposterIds,
-      secretWord: secretWord,
+      secretWord: resolvedSecretWord,
       winner: caughtImposter ? Winner.crew : Winner.imposters,
       isTie: false,
       skipped: false,

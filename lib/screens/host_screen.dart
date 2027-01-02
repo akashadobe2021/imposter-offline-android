@@ -58,78 +58,11 @@ class _HostScreenState extends State<HostScreen> {
 
   void _openCustomWordsDialog() {
     AppSettings.instance.playTap();
-    final controller = TextEditingController();
     showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: CartoonTheme.cream,
-          title: const Text('Custom Words', style: TextStyle(fontWeight: FontWeight.w900)),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Add at least 3 words to mix your own category into the game.',
-                  style: TextStyle(fontSize: 12, color: CartoonTheme.mutedInk),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: controller,
-                        decoration: const InputDecoration(hintText: 'Add a secret word'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      onPressed: () {
-                        final w = controller.text.trim();
-                        if (w.isEmpty) return;
-                        AppSettings.instance.playTap();
-                        setDialogState(() {
-                          _customWords.add(w);
-                          controller.clear();
-                        });
-                        setState(() {});
-                      },
-                      icon: const Icon(Icons.add_rounded),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: _customWords
-                      .asMap()
-                      .entries
-                      .map((entry) => Chip(
-                            label: Text(entry.value, style: const TextStyle(fontWeight: FontWeight.w800)),
-                            onDeleted: () {
-                              AppSettings.instance.playTick();
-                              setDialogState(() => _customWords.removeAt(entry.key));
-                              setState(() {});
-                            },
-                          ))
-                      .toList(),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                AppSettings.instance.playTap();
-                Navigator.pop(ctx);
-              },
-              child: const Text('DONE'),
-            ),
-          ],
-        ),
+      builder: (ctx) => _CustomWordsDialog(
+        words: _customWords,
+        onChanged: () => setState(() {}),
       ),
     );
   }
@@ -245,7 +178,14 @@ class _HostScreenState extends State<HostScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Categories', style: TextStyle(fontWeight: FontWeight.w800)),
+                    const Flexible(
+                      child: Text(
+                        'Categories',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
                     TextButton(
                       onPressed: () {
                         AppSettings.instance.playToggle();
@@ -330,53 +270,47 @@ class _HostScreenState extends State<HostScreen> {
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
-                  runSpacing: 6,
+                  runSpacing: 4,
                   children: [
-                    GestureDetector(
+                    _radioPillButton(
+                      label: _caps.wifiEnabled
+                          ? 'WI-FI ON'
+                          : (_caps.wifiDirectAvailable ? 'TAP: TURN ON WI-FI' : 'WI-FI DIRECT N/A'),
+                      color: _caps.wifiEnabled
+                          ? CartoonTheme.mintSoft
+                          : (_caps.wifiDirectAvailable ? CartoonTheme.yellowSoft : CartoonTheme.coralSoft),
+                      icon: Icons.wifi_tethering_rounded,
                       onTap: () async {
                         AppSettings.instance.playTap();
                         await NativeTransportChannel.openWifiPanel();
                         await Future<void>.delayed(const Duration(seconds: 1));
                         unawaited(_loadCapabilities());
                       },
-                      child: BadgePill(
-                        label: _caps.wifiEnabled
-                            ? 'WI-FI ON'
-                            : (_caps.wifiDirectAvailable ? 'TAP: TURN ON WI-FI' : 'WI-FI DIRECT N/A'),
-                        color: _caps.wifiEnabled
-                            ? CartoonTheme.mintSoft
-                            : (_caps.wifiDirectAvailable ? CartoonTheme.yellowSoft : CartoonTheme.coralSoft),
-                        icon: Icons.wifi_tethering_rounded,
-                      ),
                     ),
-                    GestureDetector(
+                    _radioPillButton(
+                      label: _caps.bluetoothEnabled
+                          ? 'BT ON'
+                          : (_caps.bluetoothAvailable ? 'TAP: TURN ON BT' : 'BT N/A'),
+                      color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
+                      icon: Icons.bluetooth_rounded,
                       onTap: () async {
                         AppSettings.instance.playTap();
                         await NativeTransportChannel.ensureBluetoothEnabled(discoverable: true);
                         await Future<void>.delayed(const Duration(seconds: 1));
                         unawaited(_loadCapabilities());
                       },
-                      child: BadgePill(
-                        label: _caps.bluetoothEnabled
-                            ? 'BT ON'
-                            : (_caps.bluetoothAvailable ? 'TAP: TURN ON BT' : 'BT N/A'),
-                        color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
-                        icon: Icons.bluetooth_rounded,
-                      ),
                     ),
                     if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
-                      GestureDetector(
+                      _radioPillButton(
+                        label: 'TAP: TURN ON LOCATION',
+                        color: CartoonTheme.orangeSoft,
+                        icon: Icons.location_on_rounded,
                         onTap: () async {
                           AppSettings.instance.playTap();
                           await NativeTransportChannel.openLocationSettings();
                           await Future<void>.delayed(const Duration(seconds: 1));
                           unawaited(_loadCapabilities());
                         },
-                        child: const BadgePill(
-                          label: 'TAP: TURN ON LOCATION',
-                          color: CartoonTheme.orangeSoft,
-                          icon: Icons.location_on_rounded,
-                        ),
                       ),
                   ],
                 ),
@@ -473,11 +407,185 @@ class _HostScreenState extends State<HostScreen> {
     );
   }
 
+  Widget _radioPillButton({
+    required String label,
+    required Color color,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) =>
+      Semantics(
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Center(
+              widthFactor: 1.0,
+              child: BadgePill(
+                label: label,
+                color: color,
+                icon: icon,
+              ),
+            ),
+          ),
+        ),
+      );
+
   Widget _sliderLabel(String title, String value) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+          Flexible(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+          const SizedBox(width: 8),
           BadgePill(label: value, color: CartoonTheme.yellowSoft),
         ],
       );
+}
+
+class _CustomWordsDialog extends StatefulWidget {
+  const _CustomWordsDialog({
+    required this.words,
+    required this.onChanged,
+  });
+
+  final List<String> words;
+  final VoidCallback onChanged;
+
+  @override
+  State<_CustomWordsDialog> createState() => _CustomWordsDialogState();
+}
+
+class _CustomWordsDialogState extends State<_CustomWordsDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _addWord() {
+    final w = _controller.text.trim();
+    if (w.isEmpty) return;
+    final duplicate = widget.words.any((existing) => existing.toLowerCase() == w.toLowerCase());
+    if (duplicate) {
+      AppSettings.instance.playError();
+      setState(() => _error = '"$w" is already added.');
+      return;
+    }
+    AppSettings.instance.playTap();
+    setState(() {
+      widget.words.add(w);
+      _controller.clear();
+      _error = null;
+    });
+    widget.onChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final needsMore = widget.words.isNotEmpty && widget.words.length < 3;
+    return AlertDialog(
+      backgroundColor: CartoonTheme.cream,
+      title: const Text('Custom Words', style: TextStyle(fontWeight: FontWeight.w900)),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Add at least 3 words to mix your own category into the game.',
+                style: TextStyle(fontSize: 12, color: CartoonTheme.mutedInk),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      maxLength: 24,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _addWord(),
+                      decoration: const InputDecoration(
+                        hintText: 'Add a secret word',
+                        counterText: '',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    tooltip: 'Add word',
+                    onPressed: _addWord,
+                    icon: const Icon(Icons.add_rounded),
+                  ),
+                ],
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _error!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: CartoonTheme.coralInk,
+                  ),
+                ),
+              ] else if (needsMore) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Add ${3 - widget.words.length} more word${3 - widget.words.length == 1 ? '' : 's'} to include custom words.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: CartoonTheme.orangeInk,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: widget.words
+                    .asMap()
+                    .entries
+                    .map((entry) => Chip(
+                          label: Text(entry.value, style: const TextStyle(fontWeight: FontWeight.w800)),
+                          onDeleted: () {
+                            AppSettings.instance.playTick();
+                            setState(() {
+                              widget.words.removeAt(entry.key);
+                              _error = null;
+                            });
+                            widget.onChanged();
+                          },
+                        ))
+                    .toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            AppSettings.instance.playTap();
+            Navigator.pop(context);
+          },
+          child: const Text('DONE'),
+        ),
+      ],
+    );
+  }
 }

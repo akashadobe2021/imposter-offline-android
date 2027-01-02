@@ -53,31 +53,57 @@ class FrameCodec {
 class FrameDecoder {
   final BytesBuilder _buffer = BytesBuilder(copy: false);
 
-  List<Map<String, dynamic>> addChunk(List<int> chunk) {
-    _buffer.add(chunk);
+  List<Map<String, dynamic>> addChunk(
+    List<int> chunk, {
+    void Function(Object error)? onFrameError,
+  }) {
+    if (chunk.isNotEmpty) {
+      _buffer.add(chunk);
+    }
+    final bytes = _buffer.takeBytes();
     final results = <Map<String, dynamic>>[];
+    var offset = 0;
 
-    while (true) {
-      final bytes = _buffer.toBytes();
-      if (bytes.length < 4) break;
-      final length = ByteData.sublistView(bytes, 0, 4).getUint32(0, Endian.big);
+    while (bytes.length - offset >= 4) {
+      final length = ByteData.sublistView(bytes, offset, offset + 4).getUint32(0, Endian.big);
       if (length <= 0 || length > FrameCodec.maxFrameBytes) {
-        _buffer.clear();
-        throw FormatException('Invalid frame length: $length');
+        final err = FormatException('Invalid frame length: $length');
+        if (onFrameError != null) {
+          onFrameError(err);
+          // Drop corrupted remainder because framing boundary is lost.
+          offset = bytes.length;
+          break;
+        }
+        throw err;
       }
-      if (bytes.length < 4 + length) break;
+      if (bytes.length - offset < 4 + length) break;
 
-      final payloadBytes = bytes.sublist(4, 4 + length);
-      final remaining = bytes.sublist(4 + length);
-      _buffer.clear();
-      if (remaining.isNotEmpty) {
-        _buffer.add(remaining);
-      }
-      final decoded = jsonDecode(utf8.decode(payloadBytes));
-      if (decoded is Map<String, dynamic>) {
-        results.add(decoded);
+      final payloadView = Uint8List.sublistView(bytes, offset + 4, offset + 4 + length);
+      offset += 4 + length;
+      try {
+        final decoded = jsonDecode(utf8.decode(payloadView));
+        if (decoded is Map<String, dynamic>) {
+          results.add(decoded);
+        }
+      } catch (e) {
+        if (onFrameError != null) {
+          onFrameError(e);
+        } else {
+          if (offset < bytes.length) {
+            _buffer.add(Uint8List.sublistView(bytes, offset));
+          }
+          rethrow;
+        }
       }
     }
+
+    if (offset < bytes.length) {
+      _buffer.add(Uint8List.sublistView(bytes, offset));
+    }
     return results;
+  }
+
+  void clear() {
+    _buffer.clear();
   }
 }

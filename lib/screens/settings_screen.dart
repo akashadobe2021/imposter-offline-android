@@ -94,7 +94,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                     )
                   else ...[
-                    ...board.take(5).toList().asMap().entries.map((entry) {
+                    ...board.take(6).toList().asMap().entries.map((entry) {
                       final rank = entry.key + 1;
                       final name = entry.value.key;
                       final pts = entry.value.value;
@@ -110,8 +110,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Row(
                           children: [
-                            SizedBox(
-                              width: 30,
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(minWidth: 32),
                               child: Text(medal, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
                             ),
                             Text(avatar, style: const TextStyle(fontSize: 20)),
@@ -119,22 +119,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Expanded(
                               child: Text(name, style: const TextStyle(fontWeight: FontWeight.w900)),
                             ),
+                            const SizedBox(width: 8),
                             BadgePill(label: '$pts pt${pts == 1 ? '' : 's'}', color: CartoonTheme.surface),
                           ],
                         ),
                       );
                     }),
+                    if (board.length > 6) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '+${board.length - 6} more player${board.length - 6 == 1 ? '' : 's'}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: CartoonTheme.mutedInk),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     GameButton(
                       label: 'RESET SCORES',
                       icon: Icons.restart_alt_rounded,
-                      color: CartoonTheme.coral,
+                      color: CartoonTheme.coralButton,
                       height: 48,
-                      onTap: () {
-                        _settings.resetScores();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Scoreboard cleared!')),
+                      onTap: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final confirm = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            backgroundColor: CartoonTheme.cream,
+                            title: const Text('Reset Scores?', style: TextStyle(fontWeight: FontWeight.w900)),
+                            content: const Text(
+                              'This clears all scores and rounds played for the current session.',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('CANCEL'),
+                              ),
+                              FilledButton(
+                                style: FilledButton.styleFrom(backgroundColor: CartoonTheme.coralButton),
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text('RESET'),
+                              ),
+                            ],
+                          ),
                         );
+                        if (confirm == true && mounted) {
+                          _settings.resetScores();
+                          messenger.showSnackBar(
+                            const SnackBar(content: Text('Scoreboard cleared!')),
+                          );
+                        }
                       },
                     ),
                   ],
@@ -197,6 +230,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Image.asset(
                         'assets/icon/app_icon.png',
                         fit: BoxFit.cover,
+                        semanticLabel: 'Imposter Party app icon',
                       ),
                     ),
                   ),
@@ -207,7 +241,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 4),
                   const BadgePill(
-                    label: 'VERSION 1.1.2',
+                    label: 'VERSION 1.1.3',
                     color: CartoonTheme.surface,
                   ),
                   const SizedBox(height: 14),
@@ -225,7 +259,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.w900,
-                      color: CartoonTheme.purple,
+                      color: CartoonTheme.purpleInk,
                       letterSpacing: 0.4,
                     ),
                   ),

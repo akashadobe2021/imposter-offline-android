@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -136,7 +137,7 @@ class DeviceIdentityService extends ChangeNotifier {
     HttpClient Function()? httpClientFactory,
     int Function()? clockMs,
   })  : _platform = platform ?? const MethodChannelDeviceIdentityPlatform(),
-        _baseUrl = (baseUrl ?? _envBaseUrl).trim().replaceAll(RegExp(r'/$'), ''),
+        _baseUrl = (baseUrl ?? _envBaseUrl).trim().replaceAll(RegExp(r'/+$'), ''),
         _apiKey = (apiKey ?? _envApiKey).trim(),
         _cloudProjectNumber =
             playIntegrityCloudProjectNumber ?? int.tryParse(_envCloudProject) ?? 0,
@@ -146,6 +147,8 @@ class DeviceIdentityService extends ChangeNotifier {
         _httpClientFactory = httpClientFactory ?? HttpClient.new,
         _clockMs = clockMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
+  static const int _maxResponseBytes = 64 * 1024; // 64 KiB cap
+  static const Duration _maxBackoff = Duration(hours: 6);
   static const String _envBaseUrl = String.fromEnvironment('ANALYTICS_API_BASE_URL');
   static const String _envApiKey = String.fromEnvironment('ANALYTICS_API_KEY');
   static const String _envCloudProject =
@@ -163,7 +166,8 @@ class DeviceIdentityService extends ChangeNotifier {
   final HttpClient Function() _httpClientFactory;
   final int Function() _clockMs;
 
-  bool _syncInFlight = false;
+  Future<IdentitySyncResult>? _inFlightSync;
+  bool _disposed = false;
   DeviceIdentitySnapshot? _lastSnapshot;
   IdentitySyncResult? _lastResult;
 
@@ -174,13 +178,23 @@ class DeviceIdentityService extends ChangeNotifier {
   /// Human-readable privacy status for Settings (never contains raw IDs).
   String get privacyStatusLabel {
     if (!isConfigured) return 'Local-only (no server configured)';
-    final outcome = _lastResult?.outcome;
+    final result = _lastResult;
+    final outcome = result?.outcome;
     switch (outcome) {
       case IdentitySyncOutcome.synced:
       case IdentitySyncOutcome.skippedRecent:
         return 'Anonymous ID synced';
       case IdentitySyncOutcome.failedRetryQueued:
+        final status = result?.httpStatus;
+        if (status != null && status >= 400 && status != 429) {
+          return 'Sync rejected (HTTP $status)';
+        }
+        return 'Offline — queued to sync';
       case IdentitySyncOutcome.deferredBackoff:
+        final lastStatus = _lastSnapshot?.lastSyncStatus ?? '';
+        if (lastStatus.startsWith('http_') && lastStatus != 'http_429') {
+          return 'Sync error — paused';
+        }
         return 'Offline — queued to sync';
       default:
         return 'Anonymous ID active';
@@ -190,10 +204,10 @@ class DeviceIdentityService extends ChangeNotifier {
   /// Calculates bounded exponential backoff (30s → 1m → 2m → ... capped at 6h).
   static Duration computeBackoff(int failedAttempts, {int? retryAfterSeconds}) {
     if (retryAfterSeconds != null && retryAfterSeconds > 0) {
-      return Duration(seconds: min(retryAfterSeconds, 6 * 3600));
+      return Duration(seconds: min(retryAfterSeconds, _maxBackoff.inSeconds));
     }
     final clamped = failedAttempts.clamp(1, 11);
-    final seconds = min(30 * (1 << (clamped - 1)), 6 * 3600);
+    final seconds = min(30 * (1 << (clamped - 1)), _maxBackoff.inSeconds);
     return Duration(seconds: seconds);
   }
 
@@ -207,20 +221,40 @@ class DeviceIdentityService extends ChangeNotifier {
     return false;
   }
 
-  Future<IdentitySyncResult> sync({bool force = false}) async {
-    if (_syncInFlight) {
-      return _lastResult ??
-          const IdentitySyncResult(outcome: IdentitySyncOutcome.deferredBackoff);
+  Future<String> _readBoundedBody(HttpClientResponse res) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in res) {
+      if (builder.length + chunk.length > _maxResponseBytes) {
+        throw const FormatException('Response body exceeded safety limit.');
+      }
+      builder.add(chunk);
     }
-    _syncInFlight = true;
-    try {
-      final result = await _performSync(force: force);
-      _lastResult = result;
+    return utf8.decode(builder.takeBytes());
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
       notifyListeners();
-      return result;
-    } finally {
-      _syncInFlight = false;
     }
+  }
+
+  Future<IdentitySyncResult> sync({bool force = false}) {
+    final existing = _inFlightSync;
+    if (existing != null) {
+      return existing;
+    }
+    final future = () async {
+      try {
+        final result = await _performSync(force: force);
+        _lastResult = result;
+        _safeNotify();
+        return result;
+      } finally {
+        _inFlightSync = null;
+      }
+    }();
+    _inFlightSync = future;
+    return future;
   }
 
   Future<IdentitySyncResult> _performSync({required bool force}) async {
@@ -250,12 +284,14 @@ class DeviceIdentityService extends ChangeNotifier {
 
     final now = _clockMs();
     final versionChanged = snapshot.lastSyncedAppVersion != snapshot.appVersion;
+    final elapsedMs = now - snapshot.lastSyncEpochMs;
     final needsSync = force ||
         snapshot.pendingSync ||
         snapshot.deviceRecordId == null ||
         snapshot.appSetIdResetDetected ||
         versionChanged ||
-        (now - snapshot.lastSyncEpochMs) >= _minSyncInterval.inMilliseconds;
+        elapsedMs < 0 ||
+        elapsedMs >= _minSyncInterval.inMilliseconds;
 
     if (!needsSync) {
       return IdentitySyncResult(
@@ -264,7 +300,11 @@ class DeviceIdentityService extends ChangeNotifier {
       );
     }
 
-    if (!force && snapshot.nextRetryEpochMs > now) {
+    final remainingRetryMs = snapshot.nextRetryEpochMs - now;
+    if (!force &&
+        !versionChanged &&
+        remainingRetryMs > 0 &&
+        remainingRetryMs <= _maxBackoff.inMilliseconds) {
       return IdentitySyncResult(
         outcome: IdentitySyncOutcome.deferredBackoff,
         deviceRecordId: snapshot.deviceRecordId,
@@ -272,15 +312,19 @@ class DeviceIdentityService extends ChangeNotifier {
       );
     }
 
-    // Optional Play Integrity token (non-blocking; skipped on direct APKs).
+    // Optional Play Integrity token (non-blocking; skipped on direct APKs or missing nonce).
     String? nonce;
     var integrity = const IntegritySignal(status: 'not_configured');
     if (_cloudProjectNumber > 0 && snapshot.distributionChannel == 'google_play') {
       nonce = await _fetchIntegrityNonce();
-      integrity = await _platform.requestIntegrityToken(
-        nonce: nonce,
-        cloudProjectNumber: _cloudProjectNumber,
-      );
+      if (nonce != null && nonce.isNotEmpty) {
+        integrity = await _platform.requestIntegrityToken(
+          nonce: nonce,
+          cloudProjectNumber: _cloudProjectNumber,
+        );
+      } else {
+        integrity = const IntegritySignal(status: 'nonce_unavailable');
+      }
     } else if (snapshot.distributionChannel != 'google_play') {
       integrity = const IntegritySignal(status: 'unavailable_direct_apk');
     }
@@ -296,22 +340,63 @@ class DeviceIdentityService extends ChangeNotifier {
       client = _httpClientFactory();
       client.connectionTimeout = _requestTimeout;
       final req = await client.postUrl(uri).timeout(_requestTimeout);
+      req.followRedirects = false;
       req.headers.set(HttpHeaders.contentTypeHeader, 'application/json; charset=utf-8');
       req.headers.set('X-API-Key', _apiKey);
       req.add(utf8.encode(body));
 
       final res = await req.close().timeout(_requestTimeout);
-      final rawText = await res.transform(utf8.decoder).join().timeout(_requestTimeout);
+      final rawText = await _readBoundedBody(res).timeout(_requestTimeout);
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
-        final decoded = jsonDecode(rawText) as Map<String, dynamic>;
-        final parsed = RegistrationResponse.fromJson(decoded);
+        final Object? decoded;
+        final RegistrationResponse parsed;
+        try {
+          decoded = jsonDecode(rawText);
+          if (decoded is! Map<String, dynamic>) {
+            throw const FormatException('Expected JSON object response.');
+          }
+          parsed = RegistrationResponse.fromJson(decoded);
+        } on FormatException {
+          final nextAttempts = snapshot.failedAttempts + 1;
+          final backoff = computeBackoff(nextAttempts);
+          final nextRetry = now + backoff.inMilliseconds;
+          await _platform.markSyncPending(
+            appSetIdDigest: snapshot.appSetIdDigest,
+            failedAttempts: nextAttempts,
+            nextRetryEpochMs: nextRetry,
+            status: 'invalid_response',
+          );
+          _lastSnapshot = snapshot.copyWith(
+            pendingSync: true,
+            failedAttempts: nextAttempts,
+            nextRetryEpochMs: nextRetry,
+            lastSyncStatus: 'invalid_response',
+          );
+          return IdentitySyncResult(
+            outcome: IdentitySyncOutcome.failedRetryQueued,
+            deviceRecordId: snapshot.deviceRecordId,
+            httpStatus: res.statusCode,
+            statusDetail: 'Server returned an invalid JSON payload.',
+          );
+        }
+
         await _platform.saveSyncSuccess(
           deviceRecordId: parsed.deviceRecordId,
           appSetIdDigest: snapshot.appSetIdDigest,
           appVersion: snapshot.appVersion,
           syncedAtMs: now,
           status: parsed.status,
+        );
+        _lastSnapshot = snapshot.copyWith(
+          deviceRecordId: parsed.deviceRecordId,
+          lastSyncedAppVersion: snapshot.appVersion,
+          lastSyncEpochMs: now,
+          pendingSync: false,
+          failedAttempts: 0,
+          nextRetryEpochMs: 0,
+          lastSyncStatus: parsed.status,
+          appSetIdResetDetected: false,
         );
         return IdentitySyncResult(
           outcome: IdentitySyncOutcome.synced,
@@ -320,29 +405,50 @@ class DeviceIdentityService extends ChangeNotifier {
         );
       }
 
+      final isNonRetryable4xx =
+          res.statusCode >= 400 && res.statusCode < 500 && res.statusCode != 429;
       final retryAfter = int.tryParse(res.headers.value('retry-after') ?? '');
       final nextAttempts = snapshot.failedAttempts + 1;
-      final backoff = computeBackoff(nextAttempts, retryAfterSeconds: retryAfter);
+      final backoff = isNonRetryable4xx
+          ? _maxBackoff
+          : computeBackoff(nextAttempts, retryAfterSeconds: retryAfter);
+      final nextRetry = now + backoff.inMilliseconds;
+      final statusTag = 'http_${res.statusCode}';
       await _platform.markSyncPending(
         appSetIdDigest: snapshot.appSetIdDigest,
         failedAttempts: nextAttempts,
-        nextRetryEpochMs: now + backoff.inMilliseconds,
-        status: 'http_${res.statusCode}',
+        nextRetryEpochMs: nextRetry,
+        status: statusTag,
+      );
+      _lastSnapshot = snapshot.copyWith(
+        pendingSync: true,
+        failedAttempts: nextAttempts,
+        nextRetryEpochMs: nextRetry,
+        lastSyncStatus: statusTag,
       );
       return IdentitySyncResult(
         outcome: IdentitySyncOutcome.failedRetryQueued,
         deviceRecordId: snapshot.deviceRecordId,
         httpStatus: res.statusCode,
-        statusDetail: 'Server returned HTTP ${res.statusCode}; queued for retry.',
+        statusDetail: isNonRetryable4xx
+            ? 'Server rejected request with HTTP ${res.statusCode}; retry paused.'
+            : 'Server returned HTTP ${res.statusCode}; queued for retry.',
       );
     } catch (_) {
       final nextAttempts = snapshot.failedAttempts + 1;
       final backoff = computeBackoff(nextAttempts);
+      final nextRetry = now + backoff.inMilliseconds;
       await _platform.markSyncPending(
         appSetIdDigest: snapshot.appSetIdDigest,
         failedAttempts: nextAttempts,
-        nextRetryEpochMs: now + backoff.inMilliseconds,
+        nextRetryEpochMs: nextRetry,
         status: 'offline',
+      );
+      _lastSnapshot = snapshot.copyWith(
+        pendingSync: true,
+        failedAttempts: nextAttempts,
+        nextRetryEpochMs: nextRetry,
+        lastSyncStatus: 'offline',
       );
       return IdentitySyncResult(
         outcome: IdentitySyncOutcome.failedRetryQueued,
@@ -362,16 +468,25 @@ class DeviceIdentityService extends ChangeNotifier {
       client = _httpClientFactory();
       client.connectionTimeout = _requestTimeout;
       final req = await client.postUrl(uri).timeout(_requestTimeout);
+      req.followRedirects = false;
       req.headers.set('X-API-Key', _apiKey);
       final res = await req.close().timeout(_requestTimeout);
       if (res.statusCode != 200) return null;
-      final text = await res.transform(utf8.decoder).join().timeout(_requestTimeout);
-      final json = jsonDecode(text) as Map<String, dynamic>;
-      return json['nonce'] as String?;
+      final text = await _readBoundedBody(res).timeout(_requestTimeout);
+      final decoded = jsonDecode(text);
+      if (decoded is! Map<String, dynamic>) return null;
+      final nonce = decoded['nonce'];
+      return nonce is String && nonce.isNotEmpty ? nonce : null;
     } catch (_) {
       return null;
     } finally {
       client?.close(force: true);
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

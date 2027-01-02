@@ -30,7 +30,8 @@ class RoomInvite {
 
   /// True when the QR code contains direct Wi-Fi group credentials for
   /// one-tap Android 10+ auto-connection without waiting on P2P discovery.
-  bool get hasDirectWifi => ssid.isNotEmpty && psk.isNotEmpty;
+  bool get hasDirectWifi =>
+      ssid.isNotEmpty && psk.isNotEmpty && port >= 1 && port <= 65535;
 
   RoomInvite copyWith({
     String? roomCode,
@@ -74,33 +75,65 @@ class RoomInvite {
         'port': port,
       });
 
+  static String _optionalString(Map<String, dynamic> map, String key) {
+    final value = map[key];
+    if (value == null) return '';
+    if (value is! String) {
+      throw FormatException('QR field "$key" must be a string.');
+    }
+    return value;
+  }
+
   static RoomInvite decode(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('QR payload must be a JSON object.');
     }
-    final v = (decoded['v'] as num?)?.toInt();
+    final rawVersion = decoded['v'];
+    final v = rawVersion is num ? rawVersion.toInt() : null;
     if (decoded['app'] != 'imposter-offline' || (v != 1 && v != 2 && v != 3)) {
       throw const FormatException('This QR code is not a supported Imposter room.');
     }
     final room = decoded['room'];
     final host = decoded['host'];
     final transport = decoded['transport'];
-    if (room is! String || room.trim().isEmpty || host is! String || transport is! String) {
+    if (room is! String ||
+        room.trim().isEmpty ||
+        host is! String ||
+        host.trim().isEmpty ||
+        transport is! String ||
+        transport.trim().isEmpty) {
       throw const FormatException('QR room invitation is missing required fields.');
     }
+    final rawPort = decoded['port'];
+    int port = 45678;
+    if (rawPort != null) {
+      if (rawPort is! num || !rawPort.isFinite) {
+        throw const FormatException('QR room invitation has an invalid port.');
+      }
+      port = rawPort.toInt();
+      if (port < 1 || port > 65535) {
+        throw const FormatException('QR room invitation port must be between 1 and 65535.');
+      }
+    }
+    final normalizedTransport = transport.trim();
+    const allowedTransports = {'wifi_direct', 'bluetooth', 'auto', 'wifi', 'local_only'};
+    if (!allowedTransports.contains(normalizedTransport.toLowerCase())) {
+      throw const FormatException('QR room invitation uses an unsupported transport.');
+    }
+    final int version = v!;
     return RoomInvite(
       roomCode: room.trim().toUpperCase(),
       hostName: host.trim(),
-      transport: transport.trim(),
-      secret: decoded['secret'] as String? ?? '',
-      peerHint: decoded['peer'] as String? ?? '',
-      port: (decoded['port'] as num?)?.toInt() ?? 45678,
-      version: v ?? 2,
-      ssid: decoded['ssid'] as String? ?? '',
-      psk: decoded['psk'] as String? ?? '',
-      hostIp: decoded['ip'] as String? ?? '',
-      btName: decoded['bt'] as String? ?? '',
+      transport: normalizedTransport,
+      secret: _optionalString(decoded, 'secret'),
+      peerHint: _optionalString(decoded, 'peer'),
+      port: port,
+      version: version,
+      ssid: _optionalString(decoded, 'ssid'),
+      psk: _optionalString(decoded, 'psk'),
+      hostIp: _optionalString(decoded, 'ip'),
+      btName: _optionalString(decoded, 'bt'),
     );
   }
 

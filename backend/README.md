@@ -51,7 +51,14 @@ Without `--dart-define=ANALYTICS_API_BASE_URL`, the app runs cleanly in **local-
 - **No silent merging:** Backend never merges devices by model, Android version, IP, or location.
 - **Play Integrity server verification:** Tokens submitted as `token_acquired` remain `unverified` until you attach Google Play Integrity server-side decoding credentials.
 
+## Environment Variables
+
+See `.env.example`. In production (`NODE_ENV=production`), `DEVICE_ID_PEPPER`, `API_CLIENT_KEY`, and `ADMIN_DASHBOARD_KEY` must all be non-placeholder secrets of at least 16 characters (32+ bytes recommended for `DEVICE_ID_PEPPER`).
+
+- `TRUST_PROXY`: set to `true` (or proxy hop count) **only** behind a trusted reverse proxy (e.g., Cloud Run, Fly.io, nginx) that appends client IP to `X-Forwarded-For`.
+- `RATE_LIMIT_MAX` / `ADMIN_RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS`: sliding-window limits (admin routes share a stricter bucket defaulting to `min(RATE_LIMIT_MAX, 20)`).
+
 ## Database Schemas
 
-- SQLite (built-in runtime): `migrations/001_init_sqlite.sql`
-- PostgreSQL (Cloud SQL / Supabase / Neon): `migrations/001_init_postgres.sql`
+- SQLite (active runtime, Node.js `>=22.13.0` via `node:sqlite`): `migrations/001_init_sqlite.sql`
+- PostgreSQL (reference DDL only — `src/db.mjs` currently targets SQLite): `migrations/001_init_postgres.sql`

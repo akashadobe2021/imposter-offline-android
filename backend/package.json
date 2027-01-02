@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Accountless unique Android device identification and privacy-friendly analytics API for Imposter Party.",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "start": "node src/server.mjs",

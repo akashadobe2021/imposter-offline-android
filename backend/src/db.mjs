@@ -8,6 +8,15 @@ import { hashIdentifier } from './security.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SQLITE_SCHEMA_PATH = join(__dirname, '..', 'migrations', '001_init_sqlite.sql');
 
+const ALLOWED_GROUP_COLUMNS = new Set([
+  'app_version',
+  'device_model',
+  'android_version',
+  'distribution_channel',
+  'identity_source',
+  'integrity_status',
+]);
+
 function utcDateKey(isoString) {
   return isoString.slice(0, 10);
 }
@@ -24,25 +33,40 @@ function addDaysUtc(dateKey, deltaDays) {
  * Guarantees:
  * - Raw App Set IDs are NEVER stored or returned; only HMAC-SHA256 hashes.
  * - Strict UNIQUE constraint on `devices.app_set_id_hash`.
- * - Atomic transactions prevent duplicate device creation on concurrent calls.
+ * - Atomic transactions prevent duplicate device creation and nonce replay.
  * - Never merges devices probabilistically by model, Android version, or IP.
  */
 export class DeviceAnalyticsStore {
   constructor({ dbPath = ':memory:', pepper }) {
-    if (!pepper || pepper.length < 16) {
+    if (!pepper || typeof pepper !== 'string' || pepper.length < 16) {
       throw new Error('DEVICE_ID_PEPPER must be at least 16 characters.');
     }
     this.pepper = pepper;
     this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     const schema = readFileSync(SQLITE_SCHEMA_PATH, 'utf8');
     this.db.exec(schema);
+    this._nonceIssueCount = 0;
   }
 
   close() {
     this.db.close();
   }
 
+  pruneExpiredNonces(nowMs = Date.now()) {
+    const cutoffIso = new Date(nowMs).toISOString();
+    const res = this.db
+      .prepare('DELETE FROM nonces WHERE used = 1 OR expires_at < ?')
+      .run(cutoffIso);
+    return Number(res.changes || 0);
+  }
+
   issueNonce({ ttlMs = 5 * 60_000, nowMs = Date.now() } = {}) {
+    this._nonceIssueCount += 1;
+    if (this._nonceIssueCount % 64 === 0) {
+      this.pruneExpiredNonces(nowMs);
+    }
     const nonce = randomBytes(24).toString('base64url');
     const expiresAt = new Date(nowMs + ttlMs).toISOString();
     this.db
@@ -52,14 +76,12 @@ export class DeviceAnalyticsStore {
   }
 
   consumeNonce(nonce, nowMs = Date.now()) {
-    if (!nonce) return false;
-    const row = this.db
-      .prepare('SELECT nonce, expires_at, used FROM nonces WHERE nonce = ?')
-      .get(nonce);
-    if (!row || row.used === 1) return false;
-    if (Date.parse(row.expires_at) < nowMs) return false;
-    this.db.prepare('UPDATE nonces SET used = 1 WHERE nonce = ?').run(nonce);
-    return true;
+    if (!nonce || typeof nonce !== 'string') return false;
+    const nowIso = new Date(nowMs).toISOString();
+    const res = this.db
+      .prepare('UPDATE nonces SET used = 1 WHERE nonce = ? AND used = 0 AND expires_at >= ?')
+      .run(nonce, nowIso);
+    return Number(res.changes || 0) === 1;
   }
 
   /**
@@ -67,28 +89,41 @@ export class DeviceAnalyticsStore {
    * Accepts an optional `nowIso` override strictly for deterministic tests.
    */
   registerDevice(input, { nowIso = new Date().toISOString() } = {}) {
-    const today = utcDateKey(nowIso);
+    const normalizedNowIso = new Date(Date.parse(nowIso)).toISOString();
+    const today = utcDateKey(normalizedNowIso);
     const appSetIdHash = input.appSetId ? hashIdentifier(this.pepper, input.appSetId) : null;
     const firebaseHash = input.firebaseInstallationId
       ? hashIdentifier(this.pepper, input.firebaseInstallationId)
       : null;
 
-    // Play Integrity tokens require server-side verification with Google Play Integrity API
-    // credentials before promoting status to `verified_play`. Without server verifier
-    // credentials configured, store `unverified` (never trust self-asserted `verified_play`).
-    let integrityStatus = input.integrityStatus;
-    if (integrityStatus === 'verified_play') {
-      integrityStatus = 'unverified';
-    } else if (integrityStatus === 'token_acquired' && input.integrityNonce) {
-      const validNonce = this.consumeNonce(input.integrityNonce, Date.parse(nowIso));
-      integrityStatus = validNonce ? 'unverified' : 'failed';
-    }
-
+    let inTx = false;
     this.db.exec('BEGIN IMMEDIATE');
+    inTx = true;
     try {
+      // Play Integrity tokens require server-side verification with Google Play Integrity API
+      // credentials before promoting status to `verified_play`. Without server verifier
+      // credentials configured, store `unverified` (never trust self-asserted `verified_play`).
+      let integrityStatus = input.integrityStatus;
+      if (integrityStatus === 'verified_play') {
+        integrityStatus = 'unverified';
+      } else if (integrityStatus === 'token_acquired') {
+        if (input.integrityNonce) {
+          const validNonce = this.consumeNonce(input.integrityNonce, Date.parse(normalizedNowIso));
+          integrityStatus = validNonce ? 'unverified' : 'failed';
+        } else {
+          integrityStatus = 'unverified';
+        }
+      }
+
       const existingInstall = this.db
         .prepare('SELECT * FROM installations WHERE installation_uuid = ?')
         .get(input.installationUuid);
+
+      const installDevice = existingInstall
+        ? this.db
+            .prepare('SELECT * FROM devices WHERE device_record_id = ?')
+            .get(existingInstall.device_record_id)
+        : null;
 
       let device = appSetIdHash
         ? this.db
@@ -100,14 +135,37 @@ export class DeviceAnalyticsStore {
       let isNewDevice = false;
       let isReinstall = false;
       let identityResetRecorded = false;
+      let upgradedFromInstallOnly = false;
+      let inferredResetPreviousId = null;
 
       // Case 1: Existing installation previously ran without Play services (installation_only),
-      // and now a valid App Set ID is available.
-      if (existingInstall && !device && appSetIdHash) {
-        const installDevice = this.db
-          .prepare('SELECT * FROM devices WHERE device_record_id = ?')
-          .get(existingInstall.device_record_id);
-        if (installDevice && installDevice.app_set_id_hash === null) {
+      // and now a valid App Set ID is available. Keep original row in `device` so event checks
+      // (`app_update`, `returning`) compare against prior values before a single UPDATE.
+      if (existingInstall && !device && appSetIdHash && installDevice) {
+        if (installDevice.app_set_id_hash === null) {
+          device = installDevice;
+          upgradedFromInstallOnly = true;
+        } else {
+          // Same installation_uuid presented a brand-new App Set ID (unflagged reset).
+          // Never silently merge; create a new device record and link previous id transparently.
+          inferredResetPreviousId = installDevice.device_record_id;
+        }
+      }
+
+      // Case 2: No App Set ID match, no upgrade — look up by existing installation_uuid
+      // (used for installation_only devices and transient Play services unavailability).
+      if (!device && existingInstall && !appSetIdHash) {
+        device = installDevice;
+      }
+
+      if (device) {
+        const versionChanged = device.app_version !== input.appVersion;
+        const firstDay = utcDateKey(device.first_seen);
+        const alreadySeenEarlierDay = firstDay < today && utcDateKey(device.last_seen) < today;
+        const nextScope = appSetIdHash ? input.appSetIdScope : device.app_set_id_scope;
+        const nextIdentitySource = upgradedFromInstallOnly ? 'app_set_id' : device.identity_source;
+
+        if (upgradedFromInstallOnly) {
           this.db
             .prepare(
               `UPDATE devices
@@ -119,70 +177,62 @@ export class DeviceAnalyticsStore {
                    device_model = ?,
                    android_version = ?,
                    integrity_status = ?,
-                   distribution_channel = ?
+                   distribution_channel = ?,
+                   firebase_installation_id_hash = COALESCE(?, firebase_installation_id_hash)
                WHERE device_record_id = ?`,
             )
             .run(
               appSetIdHash,
               input.appSetIdScope,
-              nowIso,
+              normalizedNowIso,
               input.appVersion,
               input.deviceModel,
               input.androidVersion,
               integrityStatus,
               input.distributionChannel,
-              installDevice.device_record_id,
+              firebaseHash,
+              device.device_record_id,
             );
-          device = this.db
-            .prepare('SELECT * FROM devices WHERE device_record_id = ?')
-            .get(installDevice.device_record_id);
-          this._recordEvent(device.device_record_id, 'upgraded_to_app_set_id', nowIso, input.appVersion);
+          this._recordEvent(device.device_record_id, 'upgraded_to_app_set_id', normalizedNowIso, input.appVersion);
+        } else {
+          this.db
+            .prepare(
+              `UPDATE devices
+               SET last_seen = ?,
+                   app_version = ?,
+                   device_model = ?,
+                   android_version = ?,
+                   app_set_id_scope = ?,
+                   integrity_status = ?,
+                   distribution_channel = ?,
+                   firebase_installation_id_hash = COALESCE(?, firebase_installation_id_hash)
+               WHERE device_record_id = ?`,
+            )
+            .run(
+              normalizedNowIso,
+              input.appVersion,
+              input.deviceModel,
+              input.androidVersion,
+              nextScope,
+              integrityStatus,
+              input.distributionChannel,
+              firebaseHash,
+              device.device_record_id,
+            );
         }
-      }
 
-      // Case 2: No App Set ID match, no upgrade — look up by existing installation_uuid
-      // (used for installation_only devices without Play services).
-      if (!device && existingInstall && !appSetIdHash) {
-        device = this.db
-          .prepare('SELECT * FROM devices WHERE device_record_id = ?')
-          .get(existingInstall.device_record_id);
-      }
-
-      if (device) {
-        const versionChanged = device.app_version !== input.appVersion;
-        const firstDay = utcDateKey(device.first_seen);
-        const alreadySeenEarlierDay = firstDay < today && utcDateKey(device.last_seen) < today;
-
-        this.db
-          .prepare(
-            `UPDATE devices
-             SET last_seen = ?,
-                 app_version = ?,
-                 device_model = ?,
-                 android_version = ?,
-                 app_set_id_scope = ?,
-                 integrity_status = ?,
-                 distribution_channel = ?,
-                 firebase_installation_id_hash = COALESCE(?, firebase_installation_id_hash)
-             WHERE device_record_id = ?`,
-          )
-          .run(
-            nowIso,
-            input.appVersion,
-            input.deviceModel,
-            input.androidVersion,
-            appSetIdHash ? input.appSetIdScope : device.app_set_id_scope,
-            integrityStatus,
-            input.distributionChannel,
-            firebaseHash,
-            device.device_record_id,
-          );
+        device = {
+          ...device,
+          identity_source: nextIdentitySource,
+          integrity_status: integrityStatus,
+          app_set_id_scope: nextScope,
+        };
 
         if (versionChanged) {
-          this._recordEvent(device.device_record_id, 'app_update', nowIso, input.appVersion);
+          this._recordEvent(device.device_record_id, 'app_update', normalizedNowIso, input.appVersion);
         }
         if (alreadySeenEarlierDay) {
-          this._recordEvent(device.device_record_id, 'returning', nowIso, input.appVersion);
+          this._recordEvent(device.device_record_id, 'returning', normalizedNowIso, input.appVersion);
         }
       } else {
         // Case 3: New unique device record (either brand-new device or transparent App Set ID reset).
@@ -190,7 +240,11 @@ export class DeviceAnalyticsStore {
         isNewDevice = true;
         status = 'created';
         const newDeviceId = randomUUID();
-        const isReset = Boolean(input.appSetIdResetDetected && input.previousDeviceRecordId);
+        const previousDeviceRecordId = input.previousDeviceRecordId || inferredResetPreviousId;
+        const isReset = Boolean(
+          (input.appSetIdResetDetected && input.previousDeviceRecordId) ||
+            inferredResetPreviousId,
+        );
         if (isReset) {
           identityResetRecorded = true;
         }
@@ -220,8 +274,8 @@ export class DeviceAnalyticsStore {
             appSetIdHash ? input.appSetIdScope : 'unavailable',
             appSetIdHash ? 'app_set_id' : 'installation_only',
             firebaseHash,
-            nowIso,
-            nowIso,
+            normalizedNowIso,
+            normalizedNowIso,
             input.platform,
             input.appVersion,
             input.deviceModel,
@@ -229,14 +283,14 @@ export class DeviceAnalyticsStore {
             integrityStatus,
             input.distributionChannel,
             isReset ? 1 : 0,
-            input.previousDeviceRecordId,
+            previousDeviceRecordId,
           );
         device = this.db
           .prepare('SELECT * FROM devices WHERE device_record_id = ?')
           .get(newDeviceId);
-        this._recordEvent(newDeviceId, 'new_device', nowIso, input.appVersion);
+        this._recordEvent(newDeviceId, 'new_device', normalizedNowIso, input.appVersion);
         if (isReset) {
-          this._recordEvent(newDeviceId, 'app_set_id_reset', nowIso, input.appVersion);
+          this._recordEvent(newDeviceId, 'app_set_id_reset', normalizedNowIso, input.appVersion);
         }
       }
 
@@ -253,7 +307,7 @@ export class DeviceAnalyticsStore {
           )
           .run(
             device.device_record_id,
-            nowIso,
+            normalizedNowIso,
             input.appVersion,
             input.distributionChannel,
             input.installationUuid,
@@ -278,8 +332,8 @@ export class DeviceAnalyticsStore {
           .run(
             input.installationUuid,
             device.device_record_id,
-            nowIso,
-            nowIso,
+            normalizedNowIso,
+            normalizedNowIso,
             input.appVersion,
             input.distributionChannel,
             isReinstall ? 1 : 0,
@@ -290,7 +344,7 @@ export class DeviceAnalyticsStore {
             input.previousDeviceRecordId === device.device_record_id
               ? 'data_cleared_recovered'
               : 'reinstall';
-          this._recordEvent(device.device_record_id, eventType, nowIso, input.appVersion);
+          this._recordEvent(device.device_record_id, eventType, normalizedNowIso, input.appVersion);
         }
       }
 
@@ -303,13 +357,14 @@ export class DeviceAnalyticsStore {
           ON CONFLICT(activity_date, device_record_id)
           DO UPDATE SET last_event_at = excluded.last_event_at, app_version = excluded.app_version`,
         )
-        .run(today, device.device_record_id, input.appVersion, nowIso, nowIso);
+        .run(today, device.device_record_id, input.appVersion, normalizedNowIso, normalizedNowIso);
 
       const totalInstallationsForDevice = this.db
         .prepare('SELECT COUNT(*) AS cnt FROM installations WHERE device_record_id = ?')
         .get(device.device_record_id).cnt;
 
       this.db.exec('COMMIT');
+      inTx = false;
 
       return {
         device_record_id: device.device_record_id,
@@ -322,7 +377,13 @@ export class DeviceAnalyticsStore {
         total_installations_for_device: totalInstallationsForDevice,
       };
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      if (inTx) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback errors if SQLite already aborted the transaction.
+        }
+      }
       throw err;
     }
   }
@@ -338,37 +399,50 @@ export class DeviceAnalyticsStore {
 
   /**
    * Computes privacy-safe analytics strictly using `device_record_id` for unique
-   * device counts. Never exposes raw App Set IDs, hashes, or installation UUIDs.
+   * device counts. Uses indexed ISO range queries and bounds windows to `<= today`.
+   * Never exposes raw App Set IDs, hashes, or installation UUIDs.
    */
   getAnalyticsSummary({ nowIso = new Date().toISOString() } = {}) {
-    const today = utcDateKey(nowIso);
+    const normalizedNowIso = new Date(Date.parse(nowIso)).toISOString();
+    const today = utcDateKey(normalizedNowIso);
+    const tomorrow = addDaysUtc(today, 1);
     const d7 = addDaysUtc(today, -6);
     const d30 = addDaysUtc(today, -29);
     const d14 = addDaysUtc(today, -13);
+
+    const todayStart = `${today}T00:00:00.000Z`;
+    const tomorrowStart = `${tomorrow}T00:00:00.000Z`;
+    const d7Start = `${d7}T00:00:00.000Z`;
+    const d30Start = `${d30}T00:00:00.000Z`;
+    const d14Start = `${d14}T00:00:00.000Z`;
 
     const totalUniqueDevices = this.db
       .prepare('SELECT COUNT(DISTINCT device_record_id) AS cnt FROM devices')
       .get().cnt;
 
     const newToday = this.db
-      .prepare('SELECT COUNT(*) AS cnt FROM devices WHERE substr(first_seen, 1, 10) = ?')
-      .get(today).cnt;
+      .prepare('SELECT COUNT(*) AS cnt FROM devices WHERE first_seen >= ? AND first_seen < ?')
+      .get(todayStart, tomorrowStart).cnt;
     const new7d = this.db
-      .prepare('SELECT COUNT(*) AS cnt FROM devices WHERE substr(first_seen, 1, 10) >= ?')
-      .get(d7).cnt;
+      .prepare('SELECT COUNT(*) AS cnt FROM devices WHERE first_seen >= ? AND first_seen < ?')
+      .get(d7Start, tomorrowStart).cnt;
     const new30d = this.db
-      .prepare('SELECT COUNT(*) AS cnt FROM devices WHERE substr(first_seen, 1, 10) >= ?')
-      .get(d30).cnt;
+      .prepare('SELECT COUNT(*) AS cnt FROM devices WHERE first_seen >= ? AND first_seen < ?')
+      .get(d30Start, tomorrowStart).cnt;
 
     const dad = this.db
       .prepare('SELECT COUNT(DISTINCT device_record_id) AS cnt FROM device_activity_daily WHERE activity_date = ?')
       .get(today).cnt;
     const wad = this.db
-      .prepare('SELECT COUNT(DISTINCT device_record_id) AS cnt FROM device_activity_daily WHERE activity_date >= ?')
-      .get(d7).cnt;
+      .prepare(
+        'SELECT COUNT(DISTINCT device_record_id) AS cnt FROM device_activity_daily WHERE activity_date >= ? AND activity_date <= ?',
+      )
+      .get(d7, today).cnt;
     const mad = this.db
-      .prepare('SELECT COUNT(DISTINCT device_record_id) AS cnt FROM device_activity_daily WHERE activity_date >= ?')
-      .get(d30).cnt;
+      .prepare(
+        'SELECT COUNT(DISTINCT device_record_id) AS cnt FROM device_activity_daily WHERE activity_date >= ? AND activity_date <= ?',
+      )
+      .get(d30, today).cnt;
 
     const totalInstallations = this.db
       .prepare('SELECT COUNT(*) AS cnt FROM installations')
@@ -396,8 +470,11 @@ export class DeviceAnalyticsStore {
       .prepare("SELECT COUNT(*) AS cnt FROM identity_events WHERE event_type = 'data_cleared_recovered'")
       .get().cnt;
 
-    const groupBy = (column) =>
-      this.db
+    const groupBy = (column) => {
+      if (!ALLOWED_GROUP_COLUMNS.has(column)) {
+        throw new Error(`Disallowed groupBy column: ${column}`);
+      }
+      return this.db
         .prepare(
           `SELECT ${column} AS label, COUNT(DISTINCT device_record_id) AS devices
            FROM devices
@@ -406,6 +483,7 @@ export class DeviceAnalyticsStore {
            LIMIT 25`,
         )
         .all();
+    };
 
     // Build continuous 14-day series for chart rendering.
     const activeByDay = new Map(
@@ -413,10 +491,10 @@ export class DeviceAnalyticsStore {
         .prepare(
           `SELECT activity_date AS date, COUNT(DISTINCT device_record_id) AS active_devices
            FROM device_activity_daily
-           WHERE activity_date >= ?
+           WHERE activity_date >= ? AND activity_date <= ?
            GROUP BY activity_date`,
         )
-        .all(d14)
+        .all(d14, today)
         .map((r) => [r.date, r.active_devices]),
     );
     const newByDay = new Map(
@@ -424,10 +502,10 @@ export class DeviceAnalyticsStore {
         .prepare(
           `SELECT substr(first_seen, 1, 10) AS date, COUNT(*) AS new_devices
            FROM devices
-           WHERE substr(first_seen, 1, 10) >= ?
+           WHERE first_seen >= ? AND first_seen < ?
            GROUP BY substr(first_seen, 1, 10)`,
         )
-        .all(d14)
+        .all(d14Start, tomorrowStart)
         .map((r) => [r.date, r.new_devices]),
     );
     const dailySeries = [];
@@ -441,7 +519,7 @@ export class DeviceAnalyticsStore {
     }
 
     return {
-      generated_at: nowIso,
+      generated_at: normalizedNowIso,
       totals: {
         total_unique_devices: totalUniqueDevices,
         new_unique_devices_today: newToday,
@@ -474,7 +552,11 @@ export class DeviceAnalyticsStore {
    * Returns anonymized device cohort rows (NO raw App Set ID, NO hash, NO installation UUID).
    */
   listAnonymizedDevices({ limit = 50 } = {}) {
-    const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const hasExplicitLimit = limit !== undefined && limit !== null && String(limit).trim() !== '';
+    const parsed = Number(limit);
+    const safeLimit = hasExplicitLimit && Number.isFinite(parsed)
+      ? Math.min(Math.max(Math.trunc(parsed), 1), 200)
+      : 50;
     return this.db
       .prepare(
         `SELECT

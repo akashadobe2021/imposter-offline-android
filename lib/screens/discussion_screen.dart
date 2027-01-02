@@ -36,15 +36,19 @@ class DiscussionScreen extends StatefulWidget {
 class _DiscussionScreenState extends State<DiscussionScreen> {
   Timer? _localTimer;
   late int _localSeconds;
-  late final Player _startingPlayer;
+  int? _lastRemoteSeconds;
+  Player? _localStartingPlayer;
   bool _navigated = false;
 
   @override
   void initState() {
     super.initState();
     _localSeconds = widget.config.discussionSeconds;
-    _startingPlayer = widget.players[Random().nextInt(widget.players.length)];
+    if (widget.players.isNotEmpty) {
+      _localStartingPlayer = widget.players[Random().nextInt(widget.players.length)];
+    }
     if (widget.session != null) {
+      _lastRemoteSeconds = widget.session!.remainingSeconds;
       widget.session!.addListener(_onSessionChanged);
     } else if (widget.config.timeLimitEnabled) {
       _localTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -67,8 +71,16 @@ class _DiscussionScreenState extends State<DiscussionScreen> {
     if (!mounted) return;
     final session = widget.session!;
     if (session.phase == GamePhase.voting && !_navigated) {
+      AppSettings.instance.playAlert();
       _goToVoting();
       return;
+    }
+    if (widget.config.timeLimitEnabled) {
+      final secs = session.remainingSeconds;
+      if (_lastRemoteSeconds != null && secs != _lastRemoteSeconds && secs > 0 && secs <= 10) {
+        AppSettings.instance.playTick();
+      }
+      _lastRemoteSeconds = secs;
     }
     setState(() {});
   }
@@ -91,6 +103,32 @@ class _DiscussionScreenState extends State<DiscussionScreen> {
     );
   }
 
+  Future<bool> _confirmLeave() async {
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CartoonTheme.cream,
+        title: const Text('Leave Round?', style: TextStyle(fontWeight: FontWeight.w900)),
+        content: const Text(
+          'Discussion is still in progress. Return to the lobby?',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('STAY'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: CartoonTheme.coralButton),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('LEAVE'),
+          ),
+        ],
+      ),
+    );
+    return leave == true;
+  }
+
   @override
   void dispose() {
     _localTimer?.cancel();
@@ -99,99 +137,135 @@ class _DiscussionScreenState extends State<DiscussionScreen> {
   }
 
   String _format(int secs) {
-    final m = (secs ~/ 60).toString().padLeft(2, '0');
-    final s = (secs % 60).toString().padLeft(2, '0');
+    final safe = secs < 0 ? 0 : secs;
+    final m = (safe ~/ 60).toString().padLeft(2, '0');
+    final s = (safe % 60).toString().padLeft(2, '0');
     return '$m:$s';
+  }
+
+  Player? _resolveStartingPlayer() {
+    final session = widget.session;
+    final list = session?.players ?? widget.players;
+    final syncedId = session?.startingPlayerId;
+    if (syncedId != null && syncedId.isNotEmpty) {
+      final match = list.where((p) => p.id == syncedId).firstOrNull;
+      if (match != null) return match;
+    }
+    return _localStartingPlayer ?? list.firstOrNull;
   }
 
   @override
   Widget build(BuildContext context) {
     final seconds = widget.session?.remainingSeconds ?? _localSeconds;
     final isHost = widget.session?.isHost ?? true;
+    final startingPlayer = _resolveStartingPlayer();
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Give Clues')),
-      body: SafeArea(
-        top: false,
-        child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('🗣️', textAlign: TextAlign.center, style: TextStyle(fontSize: 72)),
-            const SizedBox(height: 8),
-            const Text(
-              'GIVE 1-WORD CLUES!',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900),
-            ),
-            const SizedBox(height: 10),
-            Center(
-              child: BadgePill(
-                label: 'STARTS FIRST: ${_startingPlayer.avatar} ${_startingPlayer.name.toUpperCase()}',
-                color: CartoonTheme.mintSoft,
-              ),
-            ),
-            const SizedBox(height: 18),
-            if (widget.config.timeLimitEnabled)
-              CartoonCard(
-                color: seconds <= 15 ? CartoonTheme.coralSoft : CartoonTheme.yellowSoft,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        final navigator = Navigator.of(context);
+        final leave = await _confirmLeave();
+        if (leave && mounted) {
+          navigator.pop();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Give Clues')),
+        body: SafeArea(
+          top: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: (constraints.maxHeight - 48).clamp(0.0, double.infinity),
+                ),
                 child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    const Text('🗣️', textAlign: TextAlign.center, style: TextStyle(fontSize: 72)),
+                    const SizedBox(height: 8),
                     const Text(
-                      'TIME REMAINING',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, letterSpacing: 1.0),
+                      'GIVE 1-WORD CLUES!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _format(seconds),
-                      style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w900, letterSpacing: 2),
+                    if (startingPlayer != null) ...[
+                      const SizedBox(height: 10),
+                      Center(
+                        child: BadgePill(
+                          label: 'STARTS FIRST: ${startingPlayer.avatar} ${startingPlayer.name.toUpperCase()}',
+                          color: CartoonTheme.mintSoft,
+                          maxLines: 2,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    if (widget.config.timeLimitEnabled)
+                      CartoonCard(
+                        color: seconds <= 15 ? CartoonTheme.coralSoft : CartoonTheme.yellowSoft,
+                        child: Column(
+                          children: [
+                            const Text(
+                              'TIME REMAINING',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, letterSpacing: 1.0),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _format(seconds),
+                              style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w900, letterSpacing: 2),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      const CartoonCard(
+                        color: CartoonTheme.purpleSoft,
+                        child: Column(
+                          children: [
+                            Text('NO TIME LIMIT', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+                            SizedBox(height: 4),
+                            Text('Vote whenever your group is ready!', textAlign: TextAlign.center),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Go around the circle: each player says ONE word related to the secret word. Listen for vague clues!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: CartoonTheme.mutedInk),
                     ),
-                  ],
-                ),
-              )
-            else
-              const CartoonCard(
-                color: CartoonTheme.purpleSoft,
-                child: Column(
-                  children: [
-                    Text('NO TIME LIMIT', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
-                    SizedBox(height: 4),
-                    Text('Vote whenever your group is ready!', textAlign: TextAlign.center),
+                    const SizedBox(height: 28),
+                    if (isHost)
+                      GameButton(
+                        label: 'VOTE NOW',
+                        icon: Icons.how_to_vote_rounded,
+                        color: CartoonTheme.orange,
+                        textColor: CartoonTheme.ink,
+                        onTap: () {
+                          if (widget.session != null) {
+                            unawaited(widget.session!.beginVoting());
+                          } else {
+                            _goToVoting();
+                          }
+                        },
+                      )
+                    else
+                      const Center(
+                        child: BadgePill(
+                          label: 'Host controls early jump to voting',
+                          color: CartoonTheme.purpleSoft,
+                          maxLines: 2,
+                        ),
+                      ),
                   ],
                 ),
               ),
-            const SizedBox(height: 18),
-            const Text(
-              'Go around the circle: each player says ONE word related to the secret word. Listen for vague clues!',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: CartoonTheme.mutedInk),
             ),
-            const SizedBox(height: 28),
-            if (isHost)
-              GameButton(
-                label: 'VOTE NOW',
-                icon: Icons.how_to_vote_rounded,
-                color: CartoonTheme.orange,
-                onTap: () {
-                  if (widget.session != null) {
-                    unawaited(widget.session!.beginVoting());
-                  } else {
-                    _goToVoting();
-                  }
-                },
-              )
-            else
-              const Center(
-                child: BadgePill(
-                  label: 'Host controls early jump to voting',
-                  color: CartoonTheme.purpleSoft,
-                ),
-              ),
-          ],
+          ),
         ),
-      ),
       ),
     );
   }

@@ -68,6 +68,39 @@ class DeviceIdentitySnapshot {
     );
   }
 
+  DeviceIdentitySnapshot copyWith({
+    String? deviceRecordId,
+    String? lastSyncedAppVersion,
+    int? lastSyncEpochMs,
+    bool? pendingSync,
+    int? failedAttempts,
+    int? nextRetryEpochMs,
+    String? lastSyncStatus,
+    bool? appSetIdResetDetected,
+  }) =>
+      DeviceIdentitySnapshot(
+        appSetId: appSetId,
+        appSetIdScope: appSetIdScope,
+        appSetIdDigest: appSetIdDigest,
+        appSetError: appSetError,
+        installationUuid: installationUuid,
+        deviceRecordId: deviceRecordId ?? this.deviceRecordId,
+        previousDeviceRecordId: previousDeviceRecordId,
+        lastSyncedAppVersion: lastSyncedAppVersion ?? this.lastSyncedAppVersion,
+        lastSyncEpochMs: lastSyncEpochMs ?? this.lastSyncEpochMs,
+        pendingSync: pendingSync ?? this.pendingSync,
+        failedAttempts: failedAttempts ?? this.failedAttempts,
+        nextRetryEpochMs: nextRetryEpochMs ?? this.nextRetryEpochMs,
+        lastSyncStatus: lastSyncStatus ?? this.lastSyncStatus,
+        appSetIdResetDetected: appSetIdResetDetected ?? this.appSetIdResetDetected,
+        platform: platform,
+        appVersion: appVersion,
+        deviceModel: deviceModel,
+        androidVersion: androidVersion,
+        distributionChannel: distributionChannel,
+        firebaseInstallationId: firebaseInstallationId,
+      );
+
   /// Minimal JSON payload sent to `POST /v1/devices/register` over HTTPS.
   /// Excludes any restricted hardware identifiers (IMEI, IMSI, MAC, serial).
   Map<String, dynamic> toRegistrationPayload({

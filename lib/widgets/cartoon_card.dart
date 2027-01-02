@@ -52,6 +52,7 @@ class BadgePill extends StatelessWidget {
     this.textColor = CartoonTheme.ink,
     this.icon,
     this.maxLines = 1,
+    this.semanticLabel,
   });
 
   final String label;
@@ -59,10 +60,11 @@ class BadgePill extends StatelessWidget {
   final Color textColor;
   final IconData? icon;
   final int maxLines;
+  final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final pill = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: color,
@@ -79,6 +81,7 @@ class BadgePill extends StatelessWidget {
           Flexible(
             child: Text(
               label,
+              textAlign: TextAlign.center,
               maxLines: maxLines,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -92,5 +95,7 @@ class BadgePill extends StatelessWidget {
         ],
       ),
     );
+    if (semanticLabel == null) return pill;
+    return Semantics(label: semanticLabel, child: ExcludeSemantics(child: pill));
   }
 }

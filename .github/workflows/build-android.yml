@@ -8,23 +8,28 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
-    name: Test & Build Release APK
+  verify:
+    name: Analyze & Test (Flutter + Backend)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '21'
+          node-version: '22'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -32,14 +37,69 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Install dependencies
+      - name: Install Flutter dependencies
         run: flutter pub get
+
+      - name: Run Flutter static analysis
+        run: flutter analyze --no-fatal-infos
 
       - name: Run unit, security, multiplayer & UI tests
         run: flutter test --reporter expanded
 
       - name: Run backend identity & analytics tests
         run: node --test backend/test/*.test.mjs
+
+  build:
+    name: Build & Verify Release APK
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.app_version.outputs.version }}
+      key_regenerated: ${{ steps.signing.outputs.key_regenerated }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read app version from pubspec.yaml
+        id: app_version
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/' | tr -d '\r')"
+          if [ -z "$VERSION" ]; then
+            echo "::error::Failed to parse version from pubspec.yaml"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected app version: v$VERSION"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
 
       - name: Cache debug keystore for consistent test updates
         id: cache-debug-key
@@ -48,37 +108,82 @@ jobs:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-v1
 
-      - name: Configure persistent release keystore (if secrets set)
+      - name: Configure signing keystore
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CACHE_HIT: ${{ steps.cache-debug-key.outputs.cache-hit }}
         run: |
+          set -euo pipefail
+          umask 077
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
-            cat <<EOF > android/key.properties
-          storePassword=$KEYSTORE_PASSWORD
-          keyPassword=$KEY_PASSWORD
-          keyAlias=$KEY_ALIAS
-          storeFile=upload-keystore.jks
-          EOF
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            test -s android/app/upload-keystore.jks || { echo "::error::Decoded keystore is empty"; exit 1; }
+            python3 - <<'PY'
+          import os
+
+          def esc(val: str) -> str:
+              out = val.replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r')
+              out = out.replace('=', '\\=').replace(':', '\\:').replace('#', '\\#').replace('!', '\\!')
+              if out.startswith(' '):
+                  out = '\\' + out
+              return out
+
+          with open('android/key.properties', 'w', encoding='utf-8') as f:
+              f.write(f"storePassword={esc(os.environ['KEYSTORE_PASSWORD'])}\n")
+              f.write(f"keyPassword={esc(os.environ['KEY_PASSWORD'])}\n")
+              f.write(f"keyAlias={esc(os.environ['KEY_ALIAS'])}\n")
+              f.write("storeFile=upload-keystore.jks\n")
+          PY
+            echo "key_regenerated=false" >> "$GITHUB_OUTPUT"
             echo "Persistent release keystore configured."
           else
-            echo "Using cached debug keystore (~/.android/debug.keystore) so future test builds keep the same signature."
             mkdir -p ~/.android
             if [ ! -f ~/.android/debug.keystore ]; then
+              echo "key_regenerated=true" >> "$GITHUB_OUTPUT"
+              echo "::warning::android-debug-keystore-v1 cache miss! Regenerating debug keystore — existing installs signed with the old key cannot update in-place."
+              {
+                echo "### ⚠️ Debug Keystore Cache Miss"
+                echo "A new debug keystore was generated because \`android-debug-keystore-v1\` was not found in cache (7-day eviction or first run). Configure persistent \`ANDROID_KEYSTORE_*\` secrets for permanent signing continuity."
+              } >> "$GITHUB_STEP_SUMMARY"
               keytool -genkeypair -v -keystore ~/.android/debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
                 -keyalg RSA -keysize 2048 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
+            else
+              echo "key_regenerated=false" >> "$GITHUB_OUTPUT"
+              echo "Using cached debug keystore (~/.android/debug.keystore, cache-hit=$CACHE_HIT)."
             fi
           fi
 
-      - name: Build release APK
+      - name: Build & verify release APK
+        env:
+          VERSION: ${{ steps.app_version.outputs.version }}
         run: |
+          set -euo pipefail
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/ImposterParty-v1.1.2.apk
+          SRC_APK="build/app/outputs/flutter-apk/app-release.apk"
+          OUT_APK="build/app/outputs/flutter-apk/ImposterParty-v${VERSION}.apk"
+          OUT_SHA="${OUT_APK}.sha256"
+          test -s "$SRC_APK" || { echo "::error::Release APK missing or empty"; exit 1; }
+          cp "$SRC_APK" "$OUT_APK"
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_DIR" ] && [ -d "$SDK_DIR/build-tools" ]; then
+            APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner \( -type f -o -type l \) | sort -V | tail -n1 || true)"
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --print-certs "$OUT_APK"
+            else
+              echo "::warning::apksigner not found under $SDK_DIR/build-tools"
+            fi
+          fi
+
+          (cd "$(dirname "$OUT_APK")" && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_SHA")")
+          cat "$OUT_SHA"
+          ls -lh "$OUT_APK"
 
       - name: Clean up temporary keystore files
         if: always()
@@ -87,20 +192,53 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ImposterParty-v1.1.2-apk
-          path: build/app/outputs/flutter-apk/ImposterParty-v1.1.2.apk
+          name: ImposterParty-v${{ steps.app_version.outputs.version }}-apk
+          path: |
+            build/app/outputs/flutter-apk/ImposterParty-v${{ steps.app_version.outputs.version }}.apk
+            build/app/outputs/flutter-apk/ImposterParty-v${{ steps.app_version.outputs.version }}.apk.sha256
           retention-days: 30
 
-      - name: Attach APK to GitHub Release v1.1.2
-        if: github.ref == 'refs/heads/main'
+  release:
+    name: Attach APK to GitHub Release
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ImposterParty-v${{ needs.build.outputs.version }}-apk
+          path: release-assets
+
+      - name: Attach APK & checksum to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          KEY_REGENERATED: ${{ needs.build.outputs.key_regenerated }}
+          SHORT_SHA: ${{ github.sha }}
         run: |
-          if gh release view v1.1.2 >/dev/null 2>&1; then
-            gh release upload v1.1.2 build/app/outputs/flutter-apk/ImposterParty-v1.1.2.apk --clobber
+          set -euo pipefail
+          TAG="v${VERSION}"
+          APK="release-assets/ImposterParty-${TAG}.apk"
+          SHA="release-assets/ImposterParty-${TAG}.apk.sha256"
+          CHECKSUM="$(cut -d' ' -f1 "$SHA")"
+          EXTRA_NOTE=""
+          if [ "$KEY_REGENERATED" = "true" ]; then
+            EXTRA_NOTE=$'\n\n> **Warning:** Debug keystore cache was unavailable during this build; a new signing key was generated. Existing installs signed with an older key may require uninstalling once.'
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG from commit ${SHORT_SHA:0:7} (sha256: $CHECKSUM)"
+            gh release upload "$TAG" "$APK" "$SHA" --clobber
           else
-            gh release create v1.1.2 build/app/outputs/flutter-apk/ImposterParty-v1.1.2.apk \
-              --title "Imposter Party v1.1.2" \
-              --notes "UI cleanup: removed the 'Auto-Hide Nav Bar' info row from Settings (auto-hide fullscreen behavior remains active). Reuses cached v1.0.6-v1.1.1 signing key." \
+            gh release create "$TAG" "$APK" "$SHA" \
+              --title "Imposter Party ${TAG}" \
+              --generate-notes \
+              --notes "Build commit: \`${SHORT_SHA:0:7}\` · SHA-256: \`${CHECKSUM}\`${EXTRA_NOTE}" \
               --latest
           fi

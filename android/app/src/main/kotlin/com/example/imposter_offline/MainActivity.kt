@@ -35,17 +35,25 @@ class MainActivity : FlutterActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
+    private var localTransportMethodChannel: MethodChannel? = null
+    private var localTransportEventChannel: EventChannel? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingCameraPermissionResult: MethodChannel.Result? = null
     private var pendingAllPermissionsResult: MethodChannel.Result? = null
+    private var pendingBtEnableCallback: ((Boolean) -> Unit)? = null
 
-    private lateinit var wifiDirect: WifiDirectTransportManager
-    private lateinit var bluetooth: BluetoothTransportManager
+    private var wifiDirect: WifiDirectTransportManager? = null
+    private var bluetooth: BluetoothTransportManager? = null
     private var deviceIdentityChannel: DeviceIdentityChannel? = null
     private var hapticManager: HapticFeedbackManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hideNavigationBar()
+    }
+
+    override fun onResume() {
+        super.onResume()
         hideNavigationBar()
     }
 
@@ -63,8 +71,40 @@ class MainActivity : FlutterActivity() {
         controller.hide(WindowInsetsCompat.Type.navigationBars())
     }
 
+    private fun cleanupChannelsAndManagers() {
+        mainHandler.removeCallbacksAndMessages(null)
+        localTransportMethodChannel?.setMethodCallHandler(null)
+        localTransportMethodChannel = null
+        localTransportEventChannel?.setStreamHandler(null)
+        localTransportEventChannel = null
+        eventSink = null
+
+        pendingPermissionResult?.let { runCatching { it.success(false) } }
+        pendingPermissionResult = null
+        pendingCameraPermissionResult?.let { runCatching { it.success(false) } }
+        pendingCameraPermissionResult = null
+        pendingAllPermissionsResult?.let { runCatching { it.success(false) } }
+        pendingAllPermissionsResult = null
+
+        val btCallback = pendingBtEnableCallback
+        pendingBtEnableCallback = null
+        if (btCallback != null) {
+            runCatching { btCallback.invoke(false) }
+        }
+
+        wifiDirect?.dispose()
+        wifiDirect = null
+        bluetooth?.dispose()
+        bluetooth = null
+        deviceIdentityChannel?.dispose()
+        deviceIdentityChannel = null
+        hapticManager?.dispose()
+        hapticManager = null
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        cleanupChannelsAndManagers()
 
         val emit: (Map<String, Any?>) -> Unit = { payload ->
             mainHandler.post {
@@ -72,54 +112,62 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        wifiDirect = WifiDirectTransportManager(applicationContext, emit)
-        bluetooth = BluetoothTransportManager(applicationContext, emit)
+        val wifi = WifiDirectTransportManager(applicationContext, emit)
+        val bt = BluetoothTransportManager(applicationContext, emit)
+        wifiDirect = wifi
+        bluetooth = bt
         deviceIdentityChannel = DeviceIdentityChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         hapticManager = HapticFeedbackManager(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
 
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
-            .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    eventSink = events
+        val eventChannel = EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
+        localTransportEventChannel = eventChannel
+        eventChannel.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                eventSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                eventSink = null
+            }
+        })
+
+        val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, methodChannelName)
+        localTransportMethodChannel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
+            val transport = call.argument<String>("transport") ?: "wifi_direct"
+            when (call.method) {
+                "capabilities" -> result.success(buildCapabilitiesMap(wifi, bt))
+                "wifiDirectSupported" -> result.success(wifi.isSupported())
+                "bluetoothEnabled" -> result.success(bt.isEnabled())
+
+                "requestAllPermissions" -> requestAllRequiredPermissions(result)
+                "requestPermissions" -> requestTransportPermissions(transport, result)
+                "hasCameraPermission" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    result.success(granted)
                 }
+                "requestCameraPermission" -> requestCameraPermission(result)
 
-                override fun onCancel(arguments: Any?) {
-                    eventSink = null
+                "ensureBluetoothEnabled" -> {
+                    promptEnableBluetooth(
+                        bt = bt,
+                        discoverable = call.argument<Boolean>("discoverable") == true,
+                    )
+                    result.success(true)
                 }
-            })
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, methodChannelName)
-            .setMethodCallHandler { call, result ->
-                val transport = call.argument<String>("transport") ?: "wifi_direct"
-                when (call.method) {
-                    "capabilities" -> result.success(buildCapabilitiesMap())
-                    "wifiDirectSupported" -> result.success(wifiDirect.isSupported())
-                    "bluetoothEnabled" -> result.success(bluetooth.isEnabled())
-
-                    "requestAllPermissions" -> requestAllRequiredPermissions(result)
-                    "requestPermissions" -> requestTransportPermissions(transport, result)
-                    "hasCameraPermission" -> {
-                        val granted = ContextCompat.checkSelfPermission(
-                            this,
-                            Manifest.permission.CAMERA,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        result.success(granted)
-                    }
-                    "requestCameraPermission" -> requestCameraPermission(result)
-
-                    "ensureBluetoothEnabled" -> {
-                        promptEnableBluetooth(discoverable = call.argument<Boolean>("discoverable") == true)
-                        result.success(true)
-                    }
-                    "openWifiPanel" -> {
-                        openWifiSettingsPanel()
-                        result.success(true)
-                    }
-                    "openLocationSettings" -> {
-                        openLocationSettings()
-                        result.success(true)
-                    }
-                    "openAppSettings" -> {
+                "openWifiPanel" -> {
+                    openWifiSettingsPanel()
+                    result.success(true)
+                }
+                "openLocationSettings" -> {
+                    openLocationSettings()
+                    result.success(true)
+                }
+                "openAppSettings" -> {
+                    val opened = runCatching {
                         val intent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", packageName, null),
@@ -127,188 +175,266 @@ class MainActivity : FlutterActivity() {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
-                        result.success(true)
-                    }
+                        true
+                    }.getOrDefault(false)
+                    result.success(opened)
+                }
 
-                    "host" -> {
-                        val port = call.argument<Int>("port") ?: 45678
-                        val roomCode = call.argument<String>("roomCode") ?: ""
-                        val hostName = call.argument<String>("hostName") ?: "Host"
-                        if (transport == "bluetooth") {
-                            promptEnableBluetooth(discoverable = true)
-                            bluetooth.host { ok, err ->
-                                mainHandler.post {
-                                    if (ok) {
+                "host" -> {
+                    val port = call.argument<Int>("port") ?: 45678
+                    val roomCode = call.argument<String>("roomCode") ?: ""
+                    val hostName = call.argument<String>("hostName") ?: "Host"
+                    if (transport == "bluetooth") {
+                        startBluetoothHostWithPrompt(bt, emit, result)
+                    } else {
+                        wifi.host(port, roomCode, hostName) { ok, err ->
+                            mainHandler.post {
+                                if (ok) result.success(true)
+                                else result.error("WIFI_HOST_ERROR", err, null)
+                            }
+                        }
+                    }
+                }
+
+                "hostDual" -> {
+                    val port = call.argument<Int>("port") ?: 45678
+                    val roomCode = call.argument<String>("roomCode") ?: ""
+                    val hostName = call.argument<String>("hostName") ?: "Host"
+                    var wifiOk = false
+                    var wifiErr: String? = null
+                    var btOk = false
+                    var btErr: String? = null
+                    var remaining = 2
+                    val maybeReply: () -> Unit = {
+                        remaining--
+                        if (remaining <= 0) {
+                            result.success(mapOf(
+                                "wifiDirect" to wifiOk,
+                                "bluetooth" to btOk,
+                                "wifiError" to wifiErr,
+                                "btError" to btErr,
+                                "btName" to if (btOk) bt.getDeviceName() else "",
+                            ))
+                        }
+                    }
+                    if (wifi.isSupported()) {
+                        wifi.host(port, roomCode, hostName) { ok, err ->
+                            mainHandler.post {
+                                wifiOk = ok
+                                wifiErr = err
+                                maybeReply()
+                            }
+                        }
+                    } else {
+                        wifiErr = "Wi-Fi hotspot / Wi-Fi Direct not supported"
+                        mainHandler.post { maybeReply() }
+                    }
+                    if (bt.isAvailable() && bt.isEnabled()) {
+                        bt.host { ok, err ->
+                            mainHandler.post {
+                                btOk = ok
+                                btErr = err
+                                if (ok) {
+                                    val btName = bt.getDeviceName()
+                                    if (btName.isNotEmpty()) {
                                         emit(mapOf(
                                             "type" to "host_info",
                                             "transport" to "bluetooth",
-                                            "btName" to bluetooth.getDeviceName(),
+                                            "btName" to btName,
                                         ))
-                                        result.success(true)
-                                    } else {
-                                        result.error("BT_HOST_ERROR", err, null)
                                     }
                                 }
-                            }
-                        } else {
-                            wifiDirect.host(port, roomCode, hostName) { ok, err ->
-                                mainHandler.post {
-                                    if (ok) result.success(true)
-                                    else result.error("WIFI_HOST_ERROR", err, null)
-                                }
+                                maybeReply()
                             }
                         }
+                    } else {
+                        btErr = if (!bt.isAvailable()) {
+                            "Bluetooth not available"
+                        } else {
+                            "Bluetooth is turned off"
+                        }
+                        mainHandler.post { maybeReply() }
                     }
+                }
 
-                    "hostDual" -> {
-                        val port = call.argument<Int>("port") ?: 45678
-                        val roomCode = call.argument<String>("roomCode") ?: ""
-                        val hostName = call.argument<String>("hostName") ?: "Host"
-                        val btName = bluetooth.getDeviceName()
-                        if (btName.isNotEmpty()) {
-                            emit(mapOf(
-                                "type" to "host_info",
-                                "transport" to "bluetooth",
-                                "btName" to btName,
-                            ))
-                        }
-                        var wifiOk = false
-                        var wifiErr: String? = null
-                        var btOk = false
-                        var btErr: String? = null
-                        var remaining = 2
-                        val finishOne: () -> Unit = {
-                            mainHandler.post {
-                                remaining--
-                                if (remaining <= 0) {
-                                    result.success(mapOf(
-                                        "wifiDirect" to wifiOk,
-                                        "bluetooth" to btOk,
-                                        "wifiError" to wifiErr,
-                                        "btError" to btErr,
-                                        "btName" to bluetooth.getDeviceName(),
-                                    ))
-                                }
-                            }
-                        }
-                        if (wifiDirect.isSupported()) {
-                            wifiDirect.host(port, roomCode, hostName) { ok, err ->
-                                wifiOk = ok
-                                wifiErr = err
-                                finishOne()
-                            }
-                        } else {
-                            wifiErr = "Wi-Fi hotspot / Wi-Fi Direct not supported"
-                            finishOne()
-                        }
-                        if (bluetooth.isAvailable() && bluetooth.isEnabled()) {
-                            bluetooth.host { ok, err ->
-                                btOk = ok
-                                btErr = err
-                                finishOne()
-                            }
-                        } else {
-                            btErr = if (!bluetooth.isAvailable()) {
-                                "Bluetooth not available"
-                            } else {
-                                "Bluetooth is turned off"
-                            }
-                            finishOne()
-                        }
-                    }
-
-                    "startDiscovery" -> {
-                        if (transport == "bluetooth") {
-                            if (!bluetooth.isEnabled()) {
-                                promptEnableBluetooth(discoverable = false)
-                            }
-                            bluetooth.startDiscovery { ok, err ->
-                                mainHandler.post {
-                                    if (ok) result.success(true)
-                                    else result.error("BT_DISCOVERY_ERROR", err, null)
-                                }
-                            }
-                        } else {
-                            wifiDirect.startDiscovery { ok, err ->
-                                mainHandler.post {
-                                    if (ok) result.success(true)
-                                    else result.error("WIFI_DISCOVERY_ERROR", err, null)
-                                }
-                            }
-                        }
-                    }
-
-                    "connect" -> {
-                        val peerId = call.argument<String>("peerId") ?: ""
-                        if (transport == "bluetooth") {
-                            bluetooth.connect(peerId) { ok, err ->
-                                mainHandler.post {
-                                    if (ok) result.success(true)
-                                    else result.error("BT_CONNECT_ERROR", err, null)
-                                }
-                            }
-                        } else {
-                            wifiDirect.connect(peerId) { ok, err ->
-                                mainHandler.post {
-                                    if (ok) result.success(true)
-                                    else result.error("WIFI_CONNECT_ERROR", err, null)
-                                }
-                            }
-                        }
-                    }
-
-                    "connectDirect" -> {
-                        val ssid = call.argument<String>("ssid") ?: ""
-                        val psk = call.argument<String>("psk") ?: ""
-                        val hostIp = call.argument<String>("hostIp") ?: "192.168.49.1"
-                        val port = call.argument<Int>("port") ?: 45678
-                        wifiDirect.connectByCredentials(ssid, psk, hostIp, port) { ok, err ->
+                "startDiscovery" -> {
+                    if (transport == "bluetooth") {
+                        startBluetoothDiscoveryWithPrompt(bt, result)
+                    } else {
+                        wifi.startDiscovery { ok, err ->
                             mainHandler.post {
                                 if (ok) result.success(true)
-                                else result.error("WIFI_DIRECT_CONNECT_ERROR", err, null)
+                                else result.error("WIFI_DISCOVERY_ERROR", err, null)
                             }
                         }
                     }
-
-                    "send" -> {
-                        val peerId = call.argument<String>("peerId") ?: ""
-                        val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
-                        when {
-                            transport == "bluetooth" -> bluetooth.sendTo(peerId, bytes)
-                            transport == "auto" -> {
-                                if (bluetooth.hasPeer(peerId)) bluetooth.sendTo(peerId, bytes)
-                                else wifiDirect.sendTo(peerId, bytes)
-                            }
-                            else -> wifiDirect.sendTo(peerId, bytes)
-                        }
-                        result.success(true)
-                    }
-
-                    "broadcast" -> {
-                        val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
-                        when (transport) {
-                            "bluetooth" -> bluetooth.broadcast(bytes)
-                            "auto" -> {
-                                wifiDirect.broadcast(bytes)
-                                bluetooth.broadcast(bytes)
-                            }
-                            else -> wifiDirect.broadcast(bytes)
-                        }
-                        result.success(true)
-                    }
-
-                    "stop" -> {
-                        wifiDirect.stop()
-                        bluetooth.stop()
-                        result.success(true)
-                    }
-
-                    else -> result.notImplemented()
                 }
+
+                "connect" -> {
+                    val peerId = call.argument<String>("peerId") ?: ""
+                    if (transport == "bluetooth") {
+                        bt.connect(peerId) { ok, err ->
+                            mainHandler.post {
+                                if (ok) result.success(true)
+                                else result.error("BT_CONNECT_ERROR", err, null)
+                            }
+                        }
+                    } else {
+                        wifi.connect(peerId) { ok, err ->
+                            mainHandler.post {
+                                if (ok) result.success(true)
+                                else result.error("WIFI_CONNECT_ERROR", err, null)
+                            }
+                        }
+                    }
+                }
+
+                "connectDirect" -> {
+                    val ssid = call.argument<String>("ssid") ?: ""
+                    val psk = call.argument<String>("psk") ?: ""
+                    val hostIp = call.argument<String>("hostIp") ?: "192.168.49.1"
+                    val port = call.argument<Int>("port") ?: 45678
+                    wifi.connectByCredentials(ssid, psk, hostIp, port) { ok, err ->
+                        mainHandler.post {
+                            if (ok) result.success(true)
+                            else result.error("WIFI_DIRECT_CONNECT_ERROR", err, null)
+                        }
+                    }
+                }
+
+                "send" -> {
+                    val peerId = call.argument<String>("peerId") ?: ""
+                    val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                    when {
+                        transport == "bluetooth" -> bt.sendTo(peerId, bytes)
+                        transport == "auto" -> {
+                            if (bt.hasPeer(peerId)) bt.sendTo(peerId, bytes)
+                            else wifi.sendTo(peerId, bytes)
+                        }
+                        else -> wifi.sendTo(peerId, bytes)
+                    }
+                    result.success(true)
+                }
+
+                "broadcast" -> {
+                    val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                    when (transport) {
+                        "bluetooth" -> bt.broadcast(bytes)
+                        "auto" -> {
+                            wifi.broadcast(bytes)
+                            bt.broadcast(bytes)
+                        }
+                        else -> wifi.broadcast(bytes)
+                    }
+                    result.success(true)
+                }
+
+                "stop" -> {
+                    wifi.stop()
+                    bt.stop()
+                    result.success(true)
+                }
+
+                else -> result.notImplemented()
             }
+        }
     }
 
-    private fun buildCapabilitiesMap(): Map<String, Any> {
+    private fun startBluetoothHostWithPrompt(
+        bt: BluetoothTransportManager,
+        emit: (Map<String, Any?>) -> Unit,
+        result: MethodChannel.Result,
+    ) {
+        val runHost: () -> Unit = {
+            bt.host { ok, err ->
+                mainHandler.post {
+                    if (ok) {
+                        emit(mapOf(
+                            "type" to "host_info",
+                            "transport" to "bluetooth",
+                            "btName" to bt.getDeviceName(),
+                        ))
+                        result.success(true)
+                    } else {
+                        result.error("BT_HOST_ERROR", err, null)
+                    }
+                }
+            }
+        }
+
+        if (!bt.isAvailable()) {
+            result.error("BT_HOST_ERROR", "Bluetooth is not available on this device.", null)
+            return
+        }
+        if (!bt.isEnabled()) {
+            if (pendingBtEnableCallback != null) {
+                result.error("BT_PROMPT_IN_PROGRESS", "Bluetooth prompt is already open.", null)
+                return
+            }
+            val launched = promptEnableBluetooth(bt = bt, discoverable = true)
+            if (!launched) {
+                result.error("BT_HOST_ERROR", "Bluetooth is off. Please enable Bluetooth to host nearby.", null)
+                return
+            }
+            pendingBtEnableCallback = { enabled ->
+                if (enabled) {
+                    runHost()
+                } else {
+                    result.error("BT_HOST_ERROR", "Bluetooth was not enabled.", null)
+                }
+            }
+            return
+        }
+
+        // BT is already ON: request discoverability asynchronously while starting the server immediately.
+        promptEnableBluetooth(bt = bt, discoverable = true)
+        runHost()
+    }
+
+    private fun startBluetoothDiscoveryWithPrompt(
+        bt: BluetoothTransportManager,
+        result: MethodChannel.Result,
+    ) {
+        val runDiscovery: () -> Unit = {
+            bt.startDiscovery { ok, err ->
+                mainHandler.post {
+                    if (ok) result.success(true)
+                    else result.error("BT_DISCOVERY_ERROR", err, null)
+                }
+            }
+        }
+
+        if (!bt.isAvailable()) {
+            result.error("BT_DISCOVERY_ERROR", "Bluetooth is not available on this device.", null)
+            return
+        }
+        if (!bt.isEnabled()) {
+            if (pendingBtEnableCallback != null) {
+                result.error("BT_PROMPT_IN_PROGRESS", "Bluetooth prompt is already open.", null)
+                return
+            }
+            val launched = promptEnableBluetooth(bt = bt, discoverable = false)
+            if (!launched) {
+                result.error("BT_DISCOVERY_ERROR", "Bluetooth is off. Please enable Bluetooth to find hosts.", null)
+                return
+            }
+            pendingBtEnableCallback = { enabled ->
+                if (enabled) {
+                    runDiscovery()
+                } else {
+                    result.error("BT_DISCOVERY_ERROR", "Bluetooth was not enabled.", null)
+                }
+            }
+            return
+        }
+
+        runDiscovery()
+    }
+
+    private fun buildCapabilitiesMap(
+        wifi: WifiDirectTransportManager,
+        bt: BluetoothTransportManager,
+    ): Map<String, Any> {
         val locationMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         val locationEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             locationMgr?.isLocationEnabled == true
@@ -318,31 +444,47 @@ class MainActivity : FlutterActivity() {
                 locationMgr?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true
         }
         return mapOf(
-            "wifiDirectAvailable" to wifiDirect.isSupported(),
-            "wifiEnabled" to wifiDirect.isWifiEnabled(),
-            "bluetoothAvailable" to bluetooth.isAvailable(),
-            "bluetoothEnabled" to bluetooth.isEnabled(),
+            "wifiDirectAvailable" to wifi.isSupported(),
+            "wifiEnabled" to wifi.isWifiEnabled(),
+            "bluetoothAvailable" to bt.isAvailable(),
+            "bluetoothEnabled" to bt.isEnabled(),
             "locationEnabled" to locationEnabled,
             "sdkInt" to Build.VERSION.SDK_INT,
-            "btName" to bluetooth.getDeviceName(),
+            "btName" to bt.getDeviceName(),
         )
     }
 
     @SuppressLint("MissingPermission")
-    private fun promptEnableBluetooth(discoverable: Boolean) {
-        if (!bluetooth.isAvailable()) return
-        try {
+    @Suppress("DEPRECATION")
+    private fun promptEnableBluetooth(bt: BluetoothTransportManager, discoverable: Boolean): Boolean {
+        if (!bt.isAvailable() || !bt.hasConnectPermission()) return false
+        return try {
             if (discoverable) {
                 val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
                     putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
                 }
                 startActivityForResult(intent, discoverableBtRequestCode)
-            } else if (!bluetooth.isEnabled()) {
+                true
+            } else if (!bt.isEnabled()) {
                 val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
                 startActivityForResult(intent, enableBtRequestCode)
+                true
+            } else {
+                false
             }
         } catch (_: Exception) {
             // Permission may not yet be granted; Dart shows a manual chip.
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == enableBtRequestCode || requestCode == discoverableBtRequestCode) {
+            val callback = pendingBtEnableCallback
+            pendingBtEnableCallback = null
+            callback?.invoke(bluetooth?.isEnabled() == true)
         }
     }
 
@@ -380,6 +522,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun requestAllRequiredPermissions(result: MethodChannel.Result) {
+        if (pendingAllPermissionsResult != null) {
+            result.error("PERMISSION_IN_PROGRESS", "Permission request already in progress.", null)
+            return
+        }
         val missing = allRequiredPermissions().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -392,6 +538,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun requestCameraPermission(result: MethodChannel.Result) {
+        if (pendingCameraPermissionResult != null) {
+            result.error("PERMISSION_IN_PROGRESS", "Camera permission request already in progress.", null)
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -407,6 +557,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun requestTransportPermissions(transport: String, result: MethodChannel.Result) {
+        if (pendingPermissionResult != null) {
+            result.error("PERMISSION_IN_PROGRESS", "Transport permission request already in progress.", null)
+            return
+        }
         val required = mutableListOf<String>()
         if (transport == "bluetooth") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -443,31 +597,31 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             permissionRequestCode -> {
+                val pending = pendingPermissionResult
+                pendingPermissionResult = null
                 val allGranted = grantResults.isNotEmpty() &&
                     grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-                pendingPermissionResult?.success(allGranted)
-                pendingPermissionResult = null
+                pending?.success(allGranted)
             }
             cameraPermissionRequestCode -> {
+                val pending = pendingCameraPermissionResult
+                pendingCameraPermissionResult = null
                 val granted = grantResults.isNotEmpty() &&
                     grantResults[0] == PackageManager.PERMISSION_GRANTED
-                pendingCameraPermissionResult?.success(granted)
-                pendingCameraPermissionResult = null
+                pending?.success(granted)
             }
             allPermissionsRequestCode -> {
+                val pending = pendingAllPermissionsResult
+                pendingAllPermissionsResult = null
                 val allGranted = grantResults.isNotEmpty() &&
                     grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-                pendingAllPermissionsResult?.success(allGranted)
-                pendingAllPermissionsResult = null
+                pending?.success(allGranted)
             }
         }
     }
 
     override fun onDestroy() {
-        wifiDirect.stop()
-        bluetooth.stop()
-        deviceIdentityChannel?.dispose()
-        hapticManager?.dispose()
+        cleanupChannelsAndManagers()
         super.onDestroy()
     }
 }

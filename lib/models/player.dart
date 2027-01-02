@@ -45,13 +45,31 @@ class Player {
         'hasVoted': hasVoted,
       };
 
-  factory Player.fromJson(Map<String, dynamic> json) => Player(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        avatar: json['avatar'] as String? ?? '😎',
-        isHost: json['isHost'] as bool? ?? false,
-        connected: json['connected'] as bool? ?? true,
-        ready: json['ready'] as bool? ?? false,
-        hasVoted: json['hasVoted'] as bool? ?? false,
-      );
+  factory Player.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id'];
+    final rawName = json['name'];
+    if (rawId is! String || rawId.trim().isEmpty) {
+      throw const FormatException('Player is missing a valid id.');
+    }
+    if (rawName is! String) {
+      throw const FormatException('Player is missing a valid name.');
+    }
+    final cleanedName = rawName.trim();
+    final safeName = cleanedName.isEmpty
+        ? 'Player'
+        : (cleanedName.length > 40 ? cleanedName.substring(0, 40) : cleanedName);
+    final rawAvatar = json['avatar'];
+    final safeAvatar = (rawAvatar is String && rawAvatar.isNotEmpty)
+        ? (rawAvatar.length > 16 ? rawAvatar.substring(0, 16) : rawAvatar)
+        : '😎';
+    return Player(
+      id: rawId.trim(),
+      name: safeName,
+      avatar: safeAvatar,
+      isHost: json['isHost'] == true,
+      connected: json['connected'] != false,
+      ready: json['ready'] == true,
+      hasVoted: json['hasVoted'] == true,
+    );
+  }
 }

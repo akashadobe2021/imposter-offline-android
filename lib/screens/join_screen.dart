@@ -48,6 +48,8 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   bool _showOtherDevices = false;
   bool _showManualOptions = false;
   bool _autoJoined = false;
+  bool _handlingInvite = false;
+  bool _joiningPeer = false;
   bool _pendingDiscoveryOnResume = false;
   String? _cameraErrorText;
 
@@ -62,6 +64,19 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
     );
     unawaited(_initCamera());
     unawaited(_refreshCaps());
+  }
+
+  Future<void> _stopScannerSafely() async {
+    try {
+      await _scannerController.stop();
+    } catch (_) {
+      // Ignore if scanner was not started or already disposed.
+    }
+    if (mounted && _torchOn) {
+      setState(() => _torchOn = false);
+    } else {
+      _torchOn = false;
+    }
   }
 
   @override
@@ -85,7 +100,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:
-        unawaited(_scannerController.stop());
+        unawaited(_stopScannerSafely());
         break;
       case AppLifecycleState.resumed:
         break;
@@ -142,64 +157,76 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _handleInvite(RoomInvite invite) async {
-    await _scannerController.stop();
-    if (!mounted) return;
-    setState(() {
-      _invite = invite;
-      _isScanningQr = false;
-      _autoJoined = false;
-      _codeController.text = invite.roomCode;
-      _statusMessage = 'Room ${invite.roomCode} found! Connecting to ${invite.hostName}...';
-    });
+    if (_handlingInvite) return;
+    _handlingInvite = true;
+    _isScanningQr = false;
+    _torchOn = false;
+    try {
+      await _stopScannerSafely();
+      if (!mounted) return;
+      setState(() {
+        _invite = invite;
+        _isScanningQr = false;
+        _autoJoined = false;
+        _codeController.text = invite.roomCode;
+        _statusMessage = 'Room ${invite.roomCode} found! Connecting to ${invite.hostName}...';
+      });
 
-    await NativeTransportChannel.requestAllPermissions();
-    final caps = await NativeTransportChannel.queryCapabilities();
-    if (!mounted) return;
-    setState(() => _caps = caps);
+      await NativeTransportChannel.requestAllPermissions();
+      final caps = await NativeTransportChannel.queryCapabilities();
+      if (!mounted) return;
+      setState(() => _caps = caps);
 
-    // Fast path: QR includes direct Wi-Fi Direct group credentials (Android 10+).
-    if (invite.hasDirectWifi && caps.sdkInt >= 29) {
-      if (!caps.wifiEnabled) {
-        _pendingDiscoveryOnResume = true;
-        setState(() {
-          _statusMessage = 'Turn on Wi-Fi to auto-connect to ${invite.hostName} (${invite.roomCode}).';
-        });
-        await NativeTransportChannel.openWifiPanel();
+      // Fast path: QR includes direct Wi-Fi Direct group credentials (Android 10+).
+      if (invite.hasDirectWifi && caps.sdkInt >= 29) {
+        if (!caps.wifiEnabled) {
+          _pendingDiscoveryOnResume = true;
+          setState(() {
+            _statusMessage = 'Turn on Wi-Fi to auto-connect to ${invite.hostName} (${invite.roomCode}).';
+          });
+          await NativeTransportChannel.openWifiPanel();
+          return;
+        }
+        _autoJoined = true;
+        _joiningPeer = true;
+        final player = Player(
+          id: 'p-${MessageSigner.randomToken(byteLength: 4)}',
+          name: widget.playerName,
+          avatar: widget.playerAvatar,
+        );
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => LobbyScreen(
+              config: const GameConfig(),
+              invite: invite,
+              localPlayer: player,
+              isHost: false,
+              directConnect: true,
+            ),
+          ),
+        );
+        if (mounted) {
+          setState(() {
+            _autoJoined = false;
+            _joiningPeer = false;
+          });
+        }
         return;
       }
-      _autoJoined = true;
-      final player = Player(
-        id: 'p-${MessageSigner.randomToken(byteLength: 4)}',
-        name: widget.playerName,
-        avatar: widget.playerAvatar,
-      );
-      if (!mounted) return;
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => LobbyScreen(
-            config: const GameConfig(),
-            invite: invite,
-            localPlayer: player,
-            isHost: false,
-            directConnect: true,
-          ),
-        ),
-      );
-      if (mounted) {
-        setState(() => _autoJoined = false);
-      }
-      return;
-    }
 
-    // Fallback path: scan & auto-join the matching Imposter host over Wi-Fi Direct or Bluetooth.
-    if (mounted) {
-      setState(() => _showManualOptions = true);
+      // Fallback path: scan & auto-join the matching Imposter host over Wi-Fi Direct or Bluetooth.
+      if (mounted) {
+        setState(() => _showManualOptions = true);
+      }
+      final preferred = invite.transport == 'bluetooth'
+          ? TransportKind.bluetooth
+          : TransportKind.wifiDirect;
+      await _startDiscovery(preferred: preferred);
+    } finally {
+      _handlingInvite = false;
     }
-    final preferred = invite.transport == 'bluetooth'
-        ? TransportKind.bluetooth
-        : TransportKind.wifiDirect;
-    await _startDiscovery(preferred: preferred);
   }
 
   Future<void> _refreshCaps() async {
@@ -229,6 +256,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _startDiscovery({TransportKind preferred = TransportKind.wifiDirect}) async {
+    if (!mounted) return;
     setState(() {
       _isDiscovering = true;
       _statusMessage = 'Requesting nearby permissions & checking radios...';
@@ -236,7 +264,8 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
 
     await NativeTransportChannel.requestAllPermissions();
     final caps = await NativeTransportChannel.queryCapabilities();
-    if (mounted) setState(() => _caps = caps);
+    if (!mounted) return;
+    setState(() => _caps = caps);
 
     if (preferred == TransportKind.wifiDirect && !caps.wifiEnabled && caps.wifiDirectAvailable) {
       _pendingDiscoveryOnResume = _invite != null;
@@ -255,10 +284,15 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
     if (caps.sdkInt > 0 && caps.sdkInt <= 32 && !caps.locationEnabled) {
       setState(() => _statusMessage = 'Turn on Location for nearby device scanning...');
       await NativeTransportChannel.openLocationSettings();
+      if (!mounted) return;
     }
 
     await _peersSub?.cancel();
+    _peersSub = null;
+    await _transport?.stop();
     await _transport?.dispose();
+    _transport = null;
+    if (!mounted) return;
 
     final transport = NativeTransportChannel(preferredKind: preferred);
     _transport = transport;
@@ -300,6 +334,11 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
   }
 
   void _joinPeer(PeerInfo peer) {
+    if (_joiningPeer) return;
+    _joiningPeer = true;
+    unawaited(_peersSub?.cancel());
+    _peersSub = null;
+
     final invite = _invite ??
         RoomInvite(
           roomCode: _codeController.text.trim().toUpperCase().isEmpty
@@ -315,6 +354,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
       avatar: widget.playerAvatar,
     );
 
+    final transportForLobby = _transport;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -324,12 +364,20 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
           localPlayer: player,
           isHost: false,
           hostPeerId: peer.id,
-          existingTransport: _transport,
+          existingTransport: transportForLobby,
         ),
       ),
     ).then((_) {
+      unawaited(transportForLobby?.stop());
+      unawaited(transportForLobby?.dispose());
+      if (identical(_transport, transportForLobby)) {
+        _transport = null;
+      }
       if (mounted) {
-        setState(() => _autoJoined = false);
+        setState(() {
+          _autoJoined = false;
+          _joiningPeer = false;
+        });
       }
     });
   }
@@ -395,16 +443,20 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
         MobileScanner(
           controller: _scannerController,
           onDetect: (capture) {
-            if (!_isScanningQr) return;
+            if (!_isScanningQr || _handlingInvite || !mounted) return;
             final raw = capture.barcodes.firstOrNull?.rawValue;
             if (raw == null) return;
             try {
               final invite = RoomInvite.decode(raw);
               AppSettings.instance.playScan();
               unawaited(_handleInvite(invite));
-            } catch (e) {
+            } catch (_) {
               AppSettings.instance.playError();
-              setState(() => _statusMessage = 'Invalid QR: $e');
+              if (!mounted) return;
+              setState(
+                () => _statusMessage =
+                    'Not an Imposter Party QR code. Ask the host to show the Lobby QR.',
+              );
             }
           },
           errorBuilder: (context, error, child) {
@@ -424,19 +476,35 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
               _scannerIconButton(
                 icon: _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
                 tooltip: 'Toggle flash',
-                onTap: () {
+                onTap: () async {
                   AppSettings.instance.playToggle();
-                  unawaited(_scannerController.toggleTorch());
-                  setState(() => _torchOn = !_torchOn);
+                  try {
+                    await _scannerController.toggleTorch();
+                    if (mounted) setState(() => _torchOn = !_torchOn);
+                  } catch (_) {
+                    if (mounted) {
+                      setState(() {
+                        _torchOn = false;
+                        _statusMessage = 'Flash is unavailable on this camera.';
+                      });
+                    }
+                  }
                 },
               ),
               const SizedBox(width: 8),
               _scannerIconButton(
                 icon: Icons.cameraswitch_rounded,
                 tooltip: 'Switch camera',
-                onTap: () {
+                onTap: () async {
                   AppSettings.instance.playTap();
-                  unawaited(_scannerController.switchCamera());
+                  try {
+                    await _scannerController.switchCamera();
+                    if (mounted && _torchOn) setState(() => _torchOn = false);
+                  } catch (_) {
+                    if (mounted) {
+                      setState(() => _statusMessage = 'Could not switch camera.');
+                    }
+                  }
                 },
               ),
             ],
@@ -561,13 +629,26 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                       ),
                     ),
                     IconButton(
+                      tooltip: 'Scan a different QR code',
                       icon: const Icon(Icons.refresh_rounded),
                       onPressed: () {
                         AppSettings.instance.playTap();
+                        unawaited(_peersSub?.cancel());
+                        _peersSub = null;
+                        final oldTransport = _transport;
+                        _transport = null;
+                        unawaited(oldTransport?.stop());
+                        unawaited(oldTransport?.dispose());
                         setState(() {
                           _isScanningQr = true;
                           _invite = null;
                           _autoJoined = false;
+                          _joiningPeer = false;
+                          _pendingDiscoveryOnResume = false;
+                          _isDiscovering = false;
+                          _statusMessage = null;
+                          _peers = const [];
+                          _torchOn = false;
                         });
                         unawaited(_initCamera(promptIfNeeded: true));
                       },
@@ -659,47 +740,41 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
-                      runSpacing: 6,
+                      runSpacing: 4,
                       children: [
-                        GestureDetector(
+                        _radioPillButton(
+                          label: _caps.wifiEnabled ? 'WI-FI ON' : 'TAP: WI-FI',
+                          color: _caps.wifiEnabled ? CartoonTheme.mintSoft : CartoonTheme.yellowSoft,
+                          icon: Icons.wifi_rounded,
                           onTap: () async {
                             AppSettings.instance.playTap();
                             await NativeTransportChannel.openWifiPanel();
                             await Future<void>.delayed(const Duration(seconds: 1));
                             unawaited(_refreshCaps());
                           },
-                          child: BadgePill(
-                            label: _caps.wifiEnabled ? 'WI-FI ON' : 'TAP: WI-FI',
-                            color: _caps.wifiEnabled ? CartoonTheme.mintSoft : CartoonTheme.yellowSoft,
-                            icon: Icons.wifi_rounded,
-                          ),
                         ),
-                        GestureDetector(
+                        _radioPillButton(
+                          label: _caps.bluetoothEnabled ? 'BT ON' : 'TAP: BLUETOOTH',
+                          color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
+                          icon: Icons.bluetooth_rounded,
                           onTap: () async {
                             AppSettings.instance.playTap();
                             await NativeTransportChannel.ensureBluetoothEnabled(discoverable: false);
                             await Future<void>.delayed(const Duration(seconds: 1));
                             unawaited(_refreshCaps());
                           },
-                          child: BadgePill(
-                            label: _caps.bluetoothEnabled ? 'BT ON' : 'TAP: BLUETOOTH',
-                            color: _caps.bluetoothEnabled ? CartoonTheme.skySoft : CartoonTheme.yellowSoft,
-                            icon: Icons.bluetooth_rounded,
-                          ),
                         ),
                         if (_caps.sdkInt > 0 && _caps.sdkInt <= 32 && !_caps.locationEnabled)
-                          GestureDetector(
+                          _radioPillButton(
+                            label: 'TAP: LOCATION',
+                            color: CartoonTheme.orangeSoft,
+                            icon: Icons.location_on_rounded,
                             onTap: () async {
                               AppSettings.instance.playTap();
                               await NativeTransportChannel.openLocationSettings();
                               await Future<void>.delayed(const Duration(seconds: 1));
                               unawaited(_refreshCaps());
                             },
-                            child: const BadgePill(
-                              label: 'TAP: LOCATION',
-                              color: CartoonTheme.orangeSoft,
-                              icon: Icons.location_on_rounded,
-                            ),
                           ),
                       ],
                     ),
@@ -710,9 +785,13 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'NEARBY GAME HOSTS',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 1.0, color: CartoonTheme.mutedInk),
+                  const Flexible(
+                    child: Text(
+                      'NEARBY GAME HOSTS',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 1.0, color: CartoonTheme.mutedInk),
+                    ),
                   ),
                   if (otherPeers.isNotEmpty)
                     TextButton(
@@ -720,11 +799,6 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                         AppSettings.instance.playToggle();
                         setState(() => _showOtherDevices = !_showOtherDevices);
                       },
-                      style: TextButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
                       child: Text(
                         _showOtherDevices
                             ? 'HIDE OTHER (${otherPeers.length})'
@@ -758,7 +832,7 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                           peer.transport == TransportKind.bluetooth
                               ? Icons.bluetooth_connected_rounded
                               : Icons.wifi_tethering_rounded,
-                          color: peer.isImposterHost ? CartoonTheme.mint : CartoonTheme.purple,
+                          color: peer.isImposterHost ? CartoonTheme.mintInk : CartoonTheme.purpleInk,
                           size: 30,
                         ),
                         title: Text(peer.name, style: const TextStyle(fontWeight: FontWeight.w900)),
@@ -767,10 +841,12 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
                           style: const TextStyle(fontSize: 12),
                         ),
                         trailing: FilledButton(
-                          onPressed: () {
-                            AppSettings.instance.playTap();
-                            _joinPeer(peer);
-                          },
+                          onPressed: _joiningPeer
+                              ? null
+                              : () {
+                                  AppSettings.instance.playTap();
+                                  _joinPeer(peer);
+                                },
                           child: const Text('JOIN'),
                         ),
                       ),
@@ -783,4 +859,31 @@ class _JoinScreenState extends State<JoinScreen> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _radioPillButton({
+    required String label,
+    required Color color,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) =>
+      Semantics(
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Center(
+              widthFactor: 1.0,
+              child: BadgePill(
+                label: label,
+                color: color,
+                icon: icon,
+              ),
+            ),
+          ),
+        ),
+      );
 }

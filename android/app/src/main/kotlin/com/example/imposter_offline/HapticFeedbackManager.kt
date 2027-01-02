@@ -2,6 +2,7 @@ package com.example.imposter_offline
 
 import android.content.Context
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -23,12 +24,14 @@ class HapticFeedbackManager(
 ) {
     private val channelName = "imposter/haptics"
     private val methodChannel = MethodChannel(messenger, channelName)
-    private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-    } else {
-        @Suppress("DEPRECATION")
-        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    }
+    private val vibrator: Vibrator? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }.getOrNull()
 
     init {
         methodChannel.setMethodCallHandler { call, result ->
@@ -42,9 +45,9 @@ class HapticFeedbackManager(
     }
 
     private fun play(type: String): Boolean {
-        val vib = vibrator ?: return false
-        if (!vib.hasVibrator()) return false
         return try {
+            val vib = vibrator ?: return false
+            if (!vib.hasVibrator()) return false
             when (type) {
                 "tick" -> triggerPredefinedOrOneShot(vib, VibrationEffect.EFFECT_TICK, 14L, 110)
                 "click" -> triggerPredefinedOrOneShot(vib, VibrationEffect.EFFECT_CLICK, 24L, 165)
@@ -60,6 +63,15 @@ class HapticFeedbackManager(
         }
     }
 
+    private fun emitEffect(vib: Vibrator, effect: VibrationEffect) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+            vib.vibrate(effect, attrs)
+        } else {
+            vib.vibrate(effect)
+        }
+    }
+
     private fun triggerPredefinedOrOneShot(
         vib: Vibrator,
         effectId: Int,
@@ -67,7 +79,7 @@ class HapticFeedbackManager(
         amplitude: Int,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            vib.vibrate(VibrationEffect.createPredefined(effectId))
+            emitEffect(vib, VibrationEffect.createPredefined(effectId))
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val amp = if (vib.hasAmplitudeControl()) amplitude else VibrationEffect.DEFAULT_AMPLITUDE
             vib.vibrate(VibrationEffect.createOneShot(fallbackMs, amp))
@@ -88,7 +100,7 @@ class HapticFeedbackManager(
             } else {
                 VibrationEffect.createWaveform(timings, -1)
             }
-            vib.vibrate(effect)
+            emitEffect(vib, effect)
         } else {
             @Suppress("DEPRECATION")
             vib.vibrate(timings, -1)
